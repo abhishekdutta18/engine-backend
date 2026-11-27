@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import AsyncIterator, Union
 
 import numpy as np
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.data.instruments import InstrumentCatalog
@@ -43,13 +43,6 @@ def get_catalog() -> InstrumentCatalog:
     """Return singleton Upstox NSE/BSE instrument catalog."""
     svc = get_service()
     return InstrumentCatalog(cache_path=svc.settings.db_path.parent / "instruments_cache.json")
-
-
-def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Enforce X-API-Key on mutating routes when ENGINE_API_KEY is configured."""
-    expected = get_service().settings.api_key
-    if expected and x_api_key != expected:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
 @asynccontextmanager
@@ -120,12 +113,11 @@ def health() -> dict[str, object]:
         "timesfm_enabled": svc.settings.enable_timesfm,
         "upstox_configured": svc.settings.upstox_access_token is not None,
         "upstox_ws_enabled": svc.settings.enable_upstox_ws,
-        "auth_enabled": svc.settings.api_key is not None,
         "cpu_threads": svc.settings.cpu_threads,
     }
 
 
-@app.post("/feed", dependencies=[Depends(require_api_key)])
+@app.post("/feed")
 def feed(req: FeedBatchRequest) -> dict[str, object]:
     """Ingest OHLCV bars or pull from Upstox V3 / yfinance into the buffer."""
     try:
@@ -134,7 +126,7 @@ def feed(req: FeedBatchRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/train", dependencies=[Depends(require_api_key)])
+@app.post("/train")
 def train(req: TrainRequest) -> dict[str, object]:
     """Train or drift-check retrain model for a symbol."""
     try:
@@ -143,7 +135,7 @@ def train(req: TrainRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/rollback", dependencies=[Depends(require_api_key)])
+@app.post("/rollback")
 def rollback(req: RollbackRequest) -> dict[str, object]:
     """Roll back active model to the previous version."""
     try:
@@ -167,7 +159,7 @@ def predict(data: Union[LegacyPredictRequest, StockPredictRequest]) -> PredictRe
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/optimize", dependencies=[Depends(require_api_key)])
+@app.post("/optimize")
 def optimize(req: OptimizeRequest) -> dict[str, object]:
     """Optimize portfolio weights using Ledoit-Wolf covariance and mean-variance utility."""
     try:

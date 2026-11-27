@@ -9,3 +9,5 @@
 - [x] Implement causal walk-forward backtester (`app/backtest/walk_forward.py`)
 - [x] Wire FastAPI endpoints (`/`, `/feed`, `/train`, `/predict`, `/optimize`, `/backtest`, `/health`) in `app/main.py`
 - [x] Add unit & integration tests in `tests/` and verify all checks pass
+
+## Authorized Test Modifications: [tests/test_api_endpoints.py: User explicitly requested removing the X-API-Key auth facility from all endpoints and UI]

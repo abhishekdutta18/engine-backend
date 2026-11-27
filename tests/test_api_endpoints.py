@@ -90,11 +90,3 @@ def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     rb_resp = client.post("/rollback", json={"symbol": "NSE_EQ|TESTA", "horizon": 1})
     assert rb_resp.status_code == 200
     assert rb_resp.json()["status"] == "rolled_back"
-
-
-def test_api_key_auth_enforced_when_configured(tmp_path: Path) -> None:
-    client = _build_test_client(tmp_path, api_key="secret-123")
-    unauth = client.post("/train", json={"symbol": "NSE_EQ|TESTA"})
-    assert unauth.status_code == 401
-    auth = client.post("/rollback", json={"symbol": "NSE_EQ|TESTA"}, headers={"X-API-Key": "secret-123"})
-    assert auth.status_code == 400  # passed auth, fails only because no prior model exists

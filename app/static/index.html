@@ -323,7 +323,6 @@
       </div>
       <div class="header-controls">
         <span class="pill" id="healthPill"><span class="dot" id="healthDot"></span><span id="healthText">Checking...</span></span>
-        <input type="password" id="apiKeyInput" placeholder="Optional X-API-Key" aria-label="X-API-Key" style="width: 180px;" />
       </div>
     </header>
 
@@ -496,18 +495,7 @@
     const BASE = window.location.pathname.replace(/\/ui\/?$/, "");
     const apiUrl = (path) => `${BASE}${path}`;
 
-    const apiKeyInput = document.getElementById("apiKeyInput");
-    apiKeyInput.value = sessionStorage.getItem("engine_api_key") || "";
-    apiKeyInput.addEventListener("input", () => {
-      sessionStorage.setItem("engine_api_key", apiKeyInput.value.trim());
-    });
-
-    const headers = (withAuth = false) => {
-      const h = { "Content-Type": "application/json" };
-      const key = apiKeyInput.value.trim();
-      if (withAuth && key) h["X-API-Key"] = key;
-      return h;
-    };
+    const headers = () => ({ "Content-Type": "application/json" });
 
     const setStatus = (el, msg, isError = false) => {
       el.textContent = msg;
@@ -580,7 +568,7 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const d = await res.json();
         dot.className = "dot ok";
-        txt.textContent = `OK · Upstox:${d.upstox_configured ? "ON" : "OFF"} · Auth:${d.auth_enabled ? "ON" : "OFF"}`;
+        txt.textContent = `OK · Upstox:${d.upstox_configured ? "ON" : "OFF"}`;
       } catch (err) {
         dot.className = "dot err";
         txt.textContent = "Offline";
