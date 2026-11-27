@@ -147,6 +147,15 @@ def fno_black_scholes(
     )
 
 
+@app.get("/performance")
+def performance(symbol: str = "NSE_EQ|INE002A01018", horizon: int = 1, timeframe: str = "1d") -> dict[str, object]:
+    """Return real-market accuracy progression and BlogsPro chart specs."""
+    try:
+        return get_service().get_performance_dashboard(symbol=symbol, horizon=horizon, timeframe=timeframe)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     """Detailed runtime capability status."""

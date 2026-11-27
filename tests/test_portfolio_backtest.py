@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from app.backtest.walk_forward import run_walk_forward_backtest
+from app.backtest.walk_forward import compute_accuracy_progression, run_walk_forward_backtest
 from app.portfolio.optimizer import optimize_portfolio
 from tests.conftest import make_synthetic_ohlcv
 
@@ -66,3 +66,7 @@ def test_walk_forward_backtest_metrics() -> None:
     assert 0.0 <= bt["directional_accuracy"] <= 1.0
     assert bt["max_drawdown"] <= 0.0
     assert -1.0 <= bt["rank_ic"] <= 1.0
+
+    prog = compute_accuracy_progression(df, horizon=1, step_size=5)
+    assert len(prog["progression"]) >= 3
+    assert prog["n_eval_steps"] > 10

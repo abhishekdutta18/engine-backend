@@ -117,3 +117,78 @@ def run_walk_forward_backtest(
         "cost_bps": float(cost_bps),
         "equity_curve": equity_curve,
     }
+
+
+def compute_accuracy_progression(
+    df_ohlcv: pd.DataFrame,
+    horizon: int = 1,
+    step_size: int = 5,
+    chunk_points: int = 12,
+) -> dict[str, Any]:
+    """Measure expanding-window accuracy and RMSE progression on real market data."""
+    feat_df = build_stationary_features(df_ohlcv, horizon=horizon)
+    valid_df = feat_df.dropna(subset=["target_return"]).reset_index(drop=True)
+    if len(valid_df) < 80:
+        raise ValueError(f"Insufficient history for performance progression ({len(valid_df)} < 80)")
+
+    min_train = 50
+    preds: list[float] = []
+    actuals: list[float] = []
+    dates: list[str] = []
+
+    for idx in range(min_train + horizon, len(valid_df), max(step_size, horizon)):
+        train_slice = valid_df.iloc[: idx - horizon]
+        model = BayesianReturnModel()
+        model.fit(train_slice)
+        pred = model.predict_row(valid_df.iloc[idx])
+        preds.append(pred.mean)
+        actuals.append(float(valid_df.iloc[idx]["target_return"]))
+        dates.append(str(valid_df.iloc[idx]["ts"]))
+
+    if len(preds) < 10:
+        raise ValueError("Not enough evaluation steps for progression")
+
+    p_arr = np.asarray(preds, dtype=float)
+    a_arr = np.asarray(actuals, dtype=float)
+    hits = (p_arr > 0) == (a_arr > 0)
+    sq_err = (p_arr - a_arr) ** 2
+
+    # Rolling window (last 20 eval steps) + cumulative expanding accuracy
+    win = max(10, len(preds) // max(chunk_points, 4))
+    sample_indices = np.linspace(win, len(preds), min(chunk_points, len(preds) - win + 1), dtype=int)
+    sample_indices = sorted(set(int(i) for i in sample_indices if i >= win))
+
+    progression = []
+    for end_i in sample_indices:
+        roll_acc = float(np.mean(hits[end_i - win : end_i]) * 100.0)
+        cum_acc = float(np.mean(hits[:end_i]) * 100.0)
+        roll_rmse_bps = float(np.sqrt(np.mean(sq_err[end_i - win : end_i])) * 10000.0)
+        strat_ret_pct = float((np.exp(np.sum(np.where(p_arr[:end_i] > 0, a_arr[:end_i], 0.0))) - 1.0) * 100.0)
+        bench_ret_pct = float((np.exp(np.sum(a_arr[:end_i])) - 1.0) * 100.0)
+        progression.append(
+            {
+                "ts": dates[end_i - 1],
+                "rolling_accuracy_pct": round(roll_acc, 2),
+                "cumulative_accuracy_pct": round(cum_acc, 2),
+                "rolling_rmse_bps": round(roll_rmse_bps, 2),
+                "strategy_return_pct": round(strat_ret_pct, 2),
+                "benchmark_return_pct": round(bench_ret_pct, 2),
+            }
+        )
+
+    first_acc = progression[0]["rolling_accuracy_pct"]
+    last_acc = progression[-1]["rolling_accuracy_pct"]
+    first_rmse = progression[0]["rolling_rmse_bps"]
+    last_rmse = progression[-1]["rolling_rmse_bps"]
+
+    return {
+        "n_bars": int(len(df_ohlcv)),
+        "n_eval_steps": int(len(preds)),
+        "initial_accuracy_pct": first_acc,
+        "latest_accuracy_pct": last_acc,
+        "accuracy_delta_pct": round(last_acc - first_acc, 2),
+        "initial_rmse_bps": first_rmse,
+        "latest_rmse_bps": last_rmse,
+        "rmse_reduction_bps": round(first_rmse - last_rmse, 2),
+        "progression": progression,
+    }

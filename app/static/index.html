@@ -343,6 +343,7 @@
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="fno">F&amp;O Option Chain</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="ops">Feed &amp; Train</button>
     </div>
 
@@ -535,6 +536,37 @@
         <div style="overflow-x:auto;">
           <table id="fnoTable" style="width:100%; border-collapse:collapse; font-size:0.8rem; font-family:var(--mono);"></table>
         </div>
+      </div>
+    </section>
+
+    <!-- ENGINE PERFORMANCE TAB -->
+    <section id="tab-perf" class="card hidden">
+      <form id="perfForm" class="form-grid">
+        <div>
+          <label for="perfSymbol">Symbol / Instrument Key</label>
+          <input type="text" id="perfSymbol" value="NSE_EQ|INE002A01018" required />
+        </div>
+        <div>
+          <label for="perfHorizon">Horizon</label>
+          <input type="number" id="perfHorizon" value="5" min="1" max="20" required />
+        </div>
+        <div>
+          <label for="perfTf">Time Band</label>
+          <select id="perfTf">
+            <option value="1d" selected>1 Day (1d)</option>
+            <option value="1w">1 Week (1w)</option>
+            <option value="1h">1 Hour (1h)</option>
+            <option value="15m">15 Min (15m)</option>
+          </select>
+        </div>
+        <div>
+          <button type="submit" class="btn-primary" id="perfBtn" style="width:100%;">Evaluate Engine Performance</button>
+        </div>
+      </form>
+      <div id="perfStatus" class="status-banner hidden"></div>
+      <div id="perfResults" class="hidden">
+        <div class="kpi-grid" id="perfKpis"></div>
+        <div id="perfCharts"></div>
       </div>
     </section>
 
@@ -731,6 +763,7 @@
       const sym = row.dataset.sym;
       document.getElementById("predSymbol").value = key;
       document.getElementById("btSymbol").value = key;
+      document.getElementById("perfSymbol").value = key;
       document.getElementById("opsSymbol").value = key;
       const optBox = document.getElementById("optSymbols");
       if (!optBox.value.includes(key)) {
@@ -749,7 +782,7 @@
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
         const target = btn.dataset.tab;
-        ["predict", "backtest", "optimize", "fno", "ops"].forEach((t) => {
+        ["predict", "backtest", "optimize", "fno", "perf", "ops"].forEach((t) => {
           document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
         });
       });
@@ -848,6 +881,7 @@
       }
     });
 
+
     // Backtest
     document.getElementById("backtestForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -897,6 +931,7 @@
         btn.disabled = false;
       }
     });
+
 
     // Optimize
     document.getElementById("optForm").addEventListener("submit", async (e) => {
@@ -972,6 +1007,7 @@
         btn.disabled = false;
       }
     });
+
 
     // Ops (Feed, Train, Rollback)
     async function runOps(path, bodyFn, label) {
@@ -1081,6 +1117,53 @@
             <th style="padding:6px; text-align:center;">Strike</th>
             <th style="padding:6px;">PE LTP</th><th style="padding:6px;">PE Δ</th><th style="padding:6px;">PE IV</th><th style="padding:6px;">PE OI</th>
           </tr></thead><tbody>${rows}</tbody>`;
+      } catch (err) {
+        resEl.classList.add("hidden");
+        setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Engine Performance Visual Charts
+    document.getElementById("perfForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("perfBtn");
+      const status = document.getElementById("perfStatus");
+      const resEl = document.getElementById("perfResults");
+      btn.disabled = true;
+      setStatus(status, "Computing expanding-window accuracy progression on real market data...");
+      try {
+        const sym = document.getElementById("perfSymbol").value.trim();
+        const h = Number(document.getElementById("perfHorizon").value);
+        const tf = document.getElementById("perfTf").value;
+        const res = await fetch(
+          apiUrl(`/performance?symbol=${encodeURIComponent(sym)}&horizon=${h}&timeframe=${encodeURIComponent(tf)}`)
+        );
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        status.classList.add("hidden");
+        resEl.classList.remove("hidden");
+
+        const deltaSign = d.accuracy_delta_pct >= 0 ? "+" : "";
+        const kpis = [
+          ["Real Bars", d.n_bars, ""],
+          ["Initial → Latest Acc.", `${d.initial_accuracy_pct}% → ${d.latest_accuracy_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
+          ["Accuracy Change", `${deltaSign}${d.accuracy_delta_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
+          ["RMSE Reduction", `${d.rmse_reduction_bps} bps`, d.rmse_reduction_bps >= 0 ? "up" : "down"],
+          ["AA Reconciled", `${d.adaptive_alpha?.n_reconciled || 0} (var ${(d.adaptive_alpha?.var_scale || 1).toFixed(2)}x)`, ""],
+        ];
+        document.getElementById("perfKpis").innerHTML = kpis
+          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+          .join("");
+
+        const chartsEl = document.getElementById("perfCharts");
+        if (bpRenderChart) {
+          const specs = [d.charts.candlestick, d.charts.accuracy, d.charts.returns, d.charts.rmse];
+          chartsEl.innerHTML = specs.map((s) => bpRenderChart(s, { theme: "light" })).join("");
+        } else {
+          chartsEl.innerHTML = `<pre>${JSON.stringify(d.progression, null, 2)}</pre>`;
+        }
       } catch (err) {
         resEl.classList.add("hidden");
         setStatus(status, err.message, true);
