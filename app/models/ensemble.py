@@ -34,7 +34,11 @@ def combine_forecasts(
     if timesfm_res is not None:
         tau_t = 1.0 / max(timesfm_res.variance, 1e-10)
         mean = (tau_b * bayes.mean + tau_t * timesfm_res.mean) / (tau_b + tau_t)
-        epistemic_var = 1.0 / (tau_b + tau_t)
+        # Account for positive error correlation (~0.5) between price-derived models
+        epistemic_var = max(
+            1.0 / (tau_b + tau_t),
+            0.5 * min(bayes.variance, timesfm_res.variance),
+        )
         components["timesfm"] = {
             "mean": timesfm_res.mean,
             "variance": timesfm_res.variance,
@@ -46,5 +50,6 @@ def combine_forecasts(
         mean = bayes.mean
         epistemic_var = bayes.variance
 
-    total_var = float(max(epistemic_var, vol.variance))
+    # Total predictive variance = epistemic + aleatoric (GARCH/EWMA)
+    total_var = float(epistemic_var + vol.variance)
     return EnsembleOutput(mean=float(mean), variance=total_var, components=components)

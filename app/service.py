@@ -34,6 +34,7 @@ class EngineService:
             max_context=self.settings.timesfm_max_context,
             max_horizon=self.settings.timesfm_max_horizon,
             cpu_threads=self.settings.cpu_threads,
+            adapter_dir=self.settings.db_path.parent / "timesfm_lora_adapter",
         )
 
     def ingest_feed(self, req: FeedBatchRequest) -> dict[str, Any]:
@@ -105,9 +106,10 @@ class EngineService:
                 self.storage.log_drift(symbol, drift_info["psi"], drift_info["ks_pvalue"], False)
                 return {"status": "skipped_no_drift", "drift": drift_info, "metrics": metrics}
 
-        # Chronological 80/20 split for champion vs. challenger validation
-        split_idx = max(30, int(len(train_df) * 0.8))
-        fit_slice = train_df.iloc[:split_idx]
+        # Chronological 80/20 split with `horizon` purged boundary rows to prevent multi-step leakage
+        split_idx = max(30 + horizon, int(len(train_df) * 0.8))
+        fit_end = max(30, split_idx - horizon)
+        fit_slice = train_df.iloc[:fit_end]
         val_slice = train_df.iloc[split_idx:]
 
         challenger = BayesianReturnModel()
@@ -234,6 +236,7 @@ class EngineService:
             max_weight=req.max_weight,
             prev_weights=req.prev_weights,
             turnover_penalty=req.turnover_penalty,
+            horizon=req.horizon,
         )
 
     def backtest(self, symbol: str, horizon: int, train_window: int, step_size: int, cost_bps: float) -> dict[str, Any]:

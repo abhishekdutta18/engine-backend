@@ -47,8 +47,18 @@ def run_walk_forward_backtest(
         pred = model.predict_row(valid_df.iloc[idx])
         actual = float(valid_df.iloc[idx]["target_return"])
 
-        # Long-only signal scaled by inverse uncertainty, capped at 1.0
-        pos = 1.0 if pred.mean > 0 else 0.0
+        # Cost-aware & uncertainty-scaled position sizing with hysteresis
+        edge = pred.mean - prev_pos * 0.0 - (1.0 - prev_pos) * cost_rate
+        if pred.mean > cost_rate:
+            # Smoothly scale exposure by signal-to-noise ratio
+            snr = pred.mean / max(float(np.sqrt(pred.variance)), 1e-6)
+            pos = float(np.clip(snr, 0.25, 1.0))
+        elif pred.mean <= 0.0:
+            pos = 0.0
+        else:
+            # Hold existing position if positive but below entry cost threshold
+            pos = prev_pos
+
         turnover = abs(pos - prev_pos)
         net_ret = pos * actual - turnover * cost_rate
         prev_pos = pos
@@ -82,6 +92,11 @@ def run_walk_forward_backtest(
     std_net = float(np.std(nets_arr, ddof=1)) if len(nets_arr) > 1 else 0.0
     ann_sharpe = float((np.mean(nets_arr) / std_net) * np.sqrt(periods_per_year)) if std_net > 1e-12 else 0.0
 
+    bench_equity = np.exp(np.cumsum(acts_arr))
+    bench_cum = float(bench_equity[-1] - 1.0)
+    bench_std = float(np.std(acts_arr, ddof=1)) if len(acts_arr) > 1 else 0.0
+    bench_sharpe = float((np.mean(acts_arr) / bench_std) * np.sqrt(periods_per_year)) if bench_std > 1e-12 else 0.0
+
     equity_curve = [
         {"ts": ts, "equity": float(eq), "drawdown": float(dd)}
         for ts, eq, dd in zip(eval_dates, equity, dd_series)
@@ -96,6 +111,8 @@ def run_walk_forward_backtest(
         "rmse": rmse,
         "cumulative_return": cum_ret,
         "annualized_sharpe": ann_sharpe,
+        "benchmark_return": bench_cum,
+        "benchmark_sharpe": bench_sharpe,
         "max_drawdown": max_dd,
         "cost_bps": float(cost_bps),
         "equity_curve": equity_curve,

@@ -29,6 +29,7 @@ class BayesianReturnModel:
         self.feature_names = feature_names or list(FEATURE_COLUMNS)
         self.scaler = RobustScaler()
         self.model = BayesianRidge(fit_intercept=True, compute_score=True)
+        self.feature_bounds_: dict[str, tuple[float, float]] = {}
         self.is_fitted = False
 
     def fit(self, df_train: pd.DataFrame) -> dict[str, Any]:
@@ -38,8 +39,11 @@ class BayesianReturnModel:
             raise ValueError(f"Insufficient training rows ({len(train)} < 30)")
 
         X_raw = train[self.feature_names].copy()
+        self.feature_bounds_ = {}
         for col in self.feature_names:
-            X_raw[col] = mad_winsorize(X_raw[col])
+            clipped = mad_winsorize(X_raw[col])
+            self.feature_bounds_[col] = (float(clipped.min()), float(clipped.max()))
+            X_raw[col] = clipped
 
         y = mad_winsorize(train["target_return"]).to_numpy(dtype=float)
         X_scaled = self.scaler.fit_transform(X_raw.to_numpy(dtype=float))
@@ -61,7 +65,14 @@ class BayesianReturnModel:
         if not self.is_fitted:
             raise RuntimeError("BayesianReturnModel must be fitted before prediction")
 
-        x_vec = np.array([[float(row[col]) for col in self.feature_names]], dtype=float)
+        vals = []
+        for col in self.feature_names:
+            v = float(row[col])
+            if col in self.feature_bounds_:
+                lo, hi = self.feature_bounds_[col]
+                v = float(np.clip(v, lo, hi))
+            vals.append(v)
+        x_vec = np.array([vals], dtype=float)
         x_scaled = self.scaler.transform(x_vec)
         mean_arr, std_arr = self.model.predict(x_scaled, return_std=True)
         mean = float(mean_arr[0])

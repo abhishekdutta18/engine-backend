@@ -19,6 +19,7 @@ def optimize_portfolio(
     max_weight: float = 0.35,
     prev_weights: dict[str, float] | None = None,
     turnover_penalty: float = 0.0,
+    horizon: int = 1,
 ) -> dict[str, Any]:
     """Solve constrained mean-variance optimization using Ledoit-Wolf shrinkage covariance."""
     n_assets = len(symbols)
@@ -32,7 +33,8 @@ def optimize_portfolio(
         raise ValueError(f"Insufficient overlapping return observations ({len(clean_ret)} < 20)")
 
     lw = LedoitWolf().fit(clean_ret.to_numpy(dtype=float))
-    cov = lw.covariance_
+    # Scale 1-day covariance to match horizon-day expected returns
+    cov = lw.covariance_ * max(horizon, 1)
     mu = np.asarray(expected_returns, dtype=float)
 
     # Ensure feasible upper bound so sum(w) <= 1 can still allocate fully if desired
@@ -62,7 +64,8 @@ def optimize_portfolio(
     port_ret = float(mu @ w_opt)
     port_var = float(max(w_opt @ cov @ w_opt, 1e-12))
     port_std = float(np.sqrt(port_var))
-    sharpe = float(port_ret / port_std) if port_std > 1e-12 else 0.0
+    ann_factor = float(np.sqrt(252.0 / max(horizon, 1)))
+    sharpe = float((port_ret / port_std) * ann_factor) if port_std > 1e-12 else 0.0
 
     alpha = 0.05
     z = norm.ppf(alpha)
