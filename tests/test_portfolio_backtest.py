@@ -47,6 +47,17 @@ def test_ledoit_wolf_portfolio_optimizer_constraints() -> None:
     )
     assert res_pen["turnover"] <= res_no_pen["turnover"] + 1e-6
 
+    # Unified GARCH+Bayes+LW mode scales covariance with forward_variances
+    res_uni = optimize_portfolio(
+        ["AAA", "BBB", "CCC"],
+        np.array([0.002, 0.001, -0.0005]),
+        returns_df,
+        max_weight=0.5,
+        forward_variances=np.array([0.0004, 0.0009, 0.0016]),
+    )
+    assert res_uni["covariance_mode"] == "unified_garch_bayes_lw"
+    assert res_uni["expected_variance"] > res["expected_variance"]
+
 
 def test_walk_forward_backtest_metrics() -> None:
     df = make_synthetic_ohlcv(n=240, seed=55)

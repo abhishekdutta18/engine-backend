@@ -452,6 +452,20 @@
           <input type="text" id="optSymbols" value="NSE_EQ|INE002A01018, NSE_EQ|INE467B01029, NSE_EQ|INE040A01034, NSE_EQ|INE009A01021" required />
         </div>
         <div>
+          <label for="optHorizon">Horizon</label>
+          <input type="number" id="optHorizon" value="5" min="1" max="20" required />
+        </div>
+        <div>
+          <label for="optTf">Time Band</label>
+          <select id="optTf">
+            <option value="1d" selected>1d</option>
+            <option value="1w">1w</option>
+            <option value="1h">1h</option>
+            <option value="15m">15m</option>
+            <option value="5m">5m</option>
+          </select>
+        </div>
+        <div>
           <label for="optGamma">Risk Aversion (γ)</label>
           <input type="number" id="optGamma" value="2.5" min="0.1" step="0.1" required />
         </div>
@@ -463,6 +477,10 @@
           <label for="optTo">Turnover Penalty</label>
           <input type="number" id="optTo" value="0.0" min="0.0" max="1.0" step="0.05" required />
         </div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="optTimesfm" />
+          <label for="optTimesfm" style="margin:0; font-size:0.86rem; color:var(--ink);">Include TimesFM 2.5</label>
+        </div>
         <div>
           <button type="submit" class="btn-primary" id="optBtn" style="width:100%;">Optimize Weights</button>
         </div>
@@ -470,8 +488,12 @@
       <div id="optStatus" class="status-banner hidden"></div>
       <div id="optResults" class="hidden">
         <div class="kpi-grid" id="optKpis"></div>
-        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Optimal Allocation</h3>
+        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Optimal Allocation (Unified Σ = D·R_LW·D)</h3>
         <div class="bar-list" id="optBars"></div>
+        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Per-Asset Model Breakdown</h3>
+        <div style="overflow-x:auto;">
+          <table id="optTable" style="width:100%; border-collapse:collapse; font-size:0.82rem; font-family:var(--mono);"></table>
+        </div>
       </div>
     </section>
 
@@ -825,6 +847,9 @@
           headers: headers(true),
           body: JSON.stringify({
             symbols,
+            horizon: Number(document.getElementById("optHorizon").value),
+            timeframe: document.getElementById("optTf").value,
+            use_timesfm: document.getElementById("optTimesfm").checked,
             risk_aversion: Number(document.getElementById("optGamma").value),
             max_weight: Number(document.getElementById("optMaxW").value),
             turnover_penalty: Number(document.getElementById("optTo").value),
@@ -852,6 +877,24 @@
             return `<div class="bar-row"><span>${sym}</span><div class="bar-track"><div class="bar-fill" style="width:${wp}%"></div></div><span>${wp}%</span></div>`;
           })
           .join("");
+
+        const rows = (d.asset_forecasts || []).map((a) => {
+          const w = ((d.weights || {})[a.symbol] || 0) * 100;
+          return `<tr style="border-bottom:1px solid var(--surface-muted);">
+            <td style="padding:6px 8px;">${a.symbol}</td>
+            <td style="padding:6px 8px;">${pct(a.mean)}</td>
+            <td style="padding:6px 8px;">${pct(a.std_dev)}</td>
+            <td style="padding:6px 8px;">${pct(a.var_95)}</td>
+            <td style="padding:6px 8px;">${a.vol_method}</td>
+            <td style="padding:6px 8px;">${a.has_timesfm ? "ON" : "OFF"}</td>
+            <td style="padding:6px 8px; font-weight:700;">${w.toFixed(1)}%</td>
+          </tr>`;
+        }).join("");
+        document.getElementById("optTable").innerHTML =
+          `<thead><tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--ink-muted);">
+            <th style="padding:6px 8px;">Symbol</th><th style="padding:6px 8px;">μ</th><th style="padding:6px 8px;">σ</th>
+            <th style="padding:6px 8px;">VaR 95%</th><th style="padding:6px 8px;">Vol</th><th style="padding:6px 8px;">TimesFM</th><th style="padding:6px 8px;">Weight</th>
+          </tr></thead><tbody>${rows}</tbody>`;
       } catch (err) {
         resEl.classList.add("hidden");
         setStatus(status, err.message, true);

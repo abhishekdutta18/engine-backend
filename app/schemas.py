@@ -63,6 +63,8 @@ class OptimizeRequest(BaseModel):
 
     symbols: list[str] = Field(..., min_length=2, max_length=50)
     horizon: int = Field(default=1, ge=1, le=20)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    use_timesfm: bool | None = None
     risk_aversion: float = Field(default=2.5, gt=0)
     max_weight: float = Field(default=0.35, gt=0, le=1.0)
     lookback_days: int = Field(default=252, ge=60, le=1500)

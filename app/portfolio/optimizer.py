@@ -20,8 +20,14 @@ def optimize_portfolio(
     prev_weights: dict[str, float] | None = None,
     turnover_penalty: float = 0.0,
     horizon: int = 1,
+    forward_variances: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Solve constrained mean-variance optimization using Ledoit-Wolf shrinkage covariance."""
+    """Solve constrained mean-variance optimization using Ledoit-Wolf shrinkage covariance.
+
+    When `forward_variances` (epistemic + GARCH conditional variances) is provided,
+    reconstructs Sigma_unified = D_total @ R_LW @ D_total using Ledoit-Wolf's
+    shrinkage correlation matrix R_LW and forward predictive standard deviations.
+    """
     n_assets = len(symbols)
     if n_assets < 2:
         raise ValueError("Portfolio optimization requires at least 2 symbols")
@@ -33,8 +39,18 @@ def optimize_portfolio(
         raise ValueError(f"Insufficient overlapping return observations ({len(clean_ret)} < 20)")
 
     lw = LedoitWolf().fit(clean_ret.to_numpy(dtype=float))
-    # Scale 1-day covariance to match horizon-day expected returns
-    cov = lw.covariance_ * max(horizon, 1)
+    cov_lw = lw.covariance_ * max(horizon, 1)
+    cov_mode = "ledoit_wolf"
+
+    if forward_variances is not None and len(forward_variances) == n_assets:
+        hist_std = np.sqrt(np.maximum(np.diag(cov_lw), 1e-12))
+        corr_lw = cov_lw / np.outer(hist_std, hist_std)
+        np.fill_diagonal(corr_lw, 1.0)
+        fwd_std = np.sqrt(np.maximum(np.asarray(forward_variances, dtype=float), 1e-12))
+        cov = corr_lw * np.outer(fwd_std, fwd_std)
+        cov_mode = "unified_garch_bayes_lw"
+    else:
+        cov = cov_lw
     mu = np.asarray(expected_returns, dtype=float)
 
     # Ensure feasible upper bound so sum(w) <= 1 can still allocate fully if desired
@@ -83,5 +99,6 @@ def optimize_portfolio(
         "var_95": var_95,
         "cvar_95": cvar_95,
         "shrinkage_alpha": float(lw.shrinkage_),
+        "covariance_mode": cov_mode,
         "converged": bool(res.success),
     }

@@ -248,22 +248,42 @@ class EngineService:
         return result
 
     def optimize(self, req: OptimizeRequest) -> dict[str, Any]:
-        """Compute expected returns and Ledoit-Wolf mean-variance portfolio weights."""
+        """Compute expected returns, forward variances, and unified GARCH+Bayes+LW portfolio weights."""
         mus: list[float] = []
+        fwd_vars: list[float] = []
+        asset_forecasts: list[dict[str, Any]] = []
         ret_series: dict[str, pd.Series] = {}
 
         for sym in req.symbols:
             pred = self.predict_stock(
-                StockPredictRequest(symbol=sym, horizon=req.horizon, include_attributions=False)
+                StockPredictRequest(
+                    symbol=sym,
+                    horizon=req.horizon,
+                    timeframe=req.timeframe,
+                    include_attributions=False,
+                    use_timesfm=req.use_timesfm,
+                )
             )
             mus.append(pred["mean"])
-            bars = self.storage.load_bars(sym, limit=req.lookback_days)
+            fwd_vars.append(pred["variance"])
+            comps = pred.get("components") or {}
+            asset_forecasts.append(
+                {
+                    "symbol": sym,
+                    "mean": pred["mean"],
+                    "std_dev": pred["std_dev"],
+                    "var_95": pred["var_95"],
+                    "vol_method": comps.get("volatility", {}).get("method", "ewma"),
+                    "has_timesfm": "timesfm" in comps,
+                }
+            )
+            bars = self.storage.load_bars(self._storage_symbol(sym, req.timeframe), limit=req.lookback_days)
             s = np.log(bars["close"].astype(float)).diff().dropna()
             s.index = bars["ts"].iloc[1:].astype(str)
             ret_series[sym] = s
 
         returns_df = pd.DataFrame(ret_series)
-        return optimize_portfolio(
+        res = optimize_portfolio(
             symbols=req.symbols,
             expected_returns=np.asarray(mus, dtype=float),
             returns_df=returns_df,
@@ -272,7 +292,10 @@ class EngineService:
             prev_weights=req.prev_weights,
             turnover_penalty=req.turnover_penalty,
             horizon=req.horizon,
+            forward_variances=np.asarray(fwd_vars, dtype=float),
         )
+        res["asset_forecasts"] = asset_forecasts
+        return res
 
     def backtest(
         self, symbol: str, horizon: int, train_window: int, step_size: int, cost_bps: float, timeframe: str = "1d"
