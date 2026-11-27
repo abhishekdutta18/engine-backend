@@ -1,0 +1,233 @@
+"""Core orchestration service connecting storage, feeds, models, optimizer, and backtester."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from app.backtest.walk_forward import run_walk_forward_backtest
+from app.config import Settings, load_settings
+from app.data.features import build_stationary_features, detect_corporate_action_jumps
+from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
+from app.models.bayesian_model import BayesianReturnModel
+from app.models.ensemble import combine_forecasts
+from app.models.stationarity import check_stationarity, detect_drift
+from app.models.timesfm_forecaster import TimesFMForecaster
+from app.models.volatility import estimate_conditional_volatility
+from app.portfolio.optimizer import optimize_portfolio
+from app.schemas import FeedBatchRequest, OptimizeRequest, StockPredictRequest
+from app.storage import StorageManager
+
+
+class EngineService:
+    """Coordinates data ingestion, drift-gated retraining, prediction, and optimization."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or load_settings()
+        self.storage = StorageManager(self.settings.db_path)
+        self.feed_router = MarketFeedRouter(upstox_token=self.settings.upstox_access_token)
+        self.timesfm = TimesFMForecaster(
+            enabled=self.settings.enable_timesfm,
+            model_id=self.settings.timesfm_model_id,
+            max_context=self.settings.timesfm_max_context,
+            max_horizon=self.settings.timesfm_max_horizon,
+            cpu_threads=self.settings.cpu_threads,
+        )
+
+    def ingest_feed(self, req: FeedBatchRequest) -> dict[str, Any]:
+        """Ingest manual OHLCV bars or fetch directly from Upstox/yfinance into the buffer."""
+        ingested: dict[str, int] = {}
+        sources: dict[str, str] = {}
+
+        if req.bars:
+            by_sym: dict[str, list[dict[str, Any]]] = {}
+            for bar in req.bars:
+                by_sym.setdefault(bar.symbol, []).append(bar.model_dump())
+            for sym, rows in by_sym.items():
+                src = str(rows[-1].get("source", "manual"))
+                df = sanitize_ohlcv(pd.DataFrame(rows))
+                ingested[sym] = self.storage.upsert_bars(sym, df, source=src)
+                sources[sym] = src
+
+        if req.fetch_symbol:
+            df, src = self.feed_router.fetch_daily(req.fetch_symbol, lookback_days=req.lookback_days)
+            ingested[req.fetch_symbol] = self.storage.upsert_bars(req.fetch_symbol, df, source=src)
+            sources[req.fetch_symbol] = src
+
+        auto_trained: dict[str, Any] = {}
+        for sym in ingested:
+            pending = self.storage.pending_buffer_count(sym)
+            if pending >= self.settings.buffer_train_threshold:
+                try:
+                    auto_trained[sym] = self.train_symbol(sym, horizon=self.settings.default_horizon_days)
+                except ValueError:
+                    pass
+
+        return {
+            "ingested": ingested,
+            "sources": sources,
+            "auto_trained": auto_trained,
+        }
+
+    def _ensure_bars(self, symbol: str, min_rows: int = 80) -> pd.DataFrame:
+        df = self.storage.load_bars(symbol)
+        if len(df) < min_rows:
+            fetched, src = self.feed_router.fetch_daily(symbol, lookback_days=365)
+            if not fetched.empty:
+                self.storage.upsert_bars(symbol, fetched, source=src)
+                df = self.storage.load_bars(symbol)
+        return df
+
+    def train_symbol(self, symbol: str, horizon: int = 1, force: bool = False) -> dict[str, Any]:
+        """Train (or drift-check and retrain) BayesianReturnModel for a symbol."""
+        df = self._ensure_bars(symbol)
+        feat_df = build_stationary_features(df, horizon=horizon)
+        train_df = feat_df.dropna(subset=["target_return"]).copy()
+        if len(train_df) < 30:
+            raise ValueError(f"Insufficient training observations for {symbol} ({len(train_df)} < 30)")
+
+        returns = train_df["ret_1d"].to_numpy(dtype=float)
+        mid = len(returns) // 2
+        drift_info = detect_drift(
+            returns[:mid],
+            returns[mid:],
+            psi_threshold=self.settings.drift_psi_threshold,
+            ks_alpha=self.settings.drift_ks_alpha,
+        )
+
+        existing = self.storage.load_latest_model(symbol, horizon)
+        if existing is not None and not force and not drift_info["drift_detected"]:
+            pending = self.storage.pending_buffer_count(symbol)
+            if pending < self.settings.buffer_train_threshold:
+                _, metrics = existing
+                self.storage.log_drift(symbol, drift_info["psi"], drift_info["ks_pvalue"], False)
+                return {"status": "skipped_no_drift", "drift": drift_info, "metrics": metrics}
+
+        # Chronological 80/20 split for champion vs. challenger validation
+        split_idx = max(30, int(len(train_df) * 0.8))
+        fit_slice = train_df.iloc[:split_idx]
+        val_slice = train_df.iloc[split_idx:]
+
+        challenger = BayesianReturnModel()
+        metrics = challenger.fit(fit_slice)
+        metrics["drift"] = drift_info
+
+        activate = True
+        status = "trained"
+        if len(val_slice) >= 5:
+            val_preds = np.array([challenger.predict_row(r).mean for _, r in val_slice.iterrows()])
+            val_acts = val_slice["target_return"].to_numpy(dtype=float)
+            chal_rmse = float(np.sqrt(np.mean((val_preds - val_acts) ** 2)))
+            metrics["val_rmse"] = chal_rmse
+
+            if existing is not None and not force and not drift_info["drift_detected"]:
+                champ_model, _ = existing
+                champ_preds = np.array([champ_model.predict_row(r).mean for _, r in val_slice.iterrows()])
+                champ_rmse = float(np.sqrt(np.mean((champ_preds - val_acts) ** 2)))
+                metrics["champion_val_rmse"] = champ_rmse
+                if chal_rmse > champ_rmse * 1.02:
+                    activate = False
+                    status = "rejected_challenger"
+
+        if activate:
+            # Refit on full train_df after passing challenger gate
+            challenger.fit(train_df)
+
+        self.storage.save_model(symbol, horizon, challenger, metrics, activate=activate)
+        self.storage.mark_buffer_processed(symbol)
+        self.storage.log_drift(symbol, drift_info["psi"], drift_info["ks_pvalue"], activate)
+        return {"status": status, "drift": drift_info, "metrics": metrics}
+
+    def rollback(self, symbol: str, horizon: int = 1) -> dict[str, Any]:
+        """Roll back to the previous model artifact for (symbol, horizon)."""
+        return self.storage.rollback_model(symbol, horizon)
+
+    def predict_stock(self, req: StockPredictRequest) -> dict[str, Any]:
+        """Predict mean, variance, tail risk, and attributions for a stock."""
+        df = self._ensure_bars(req.symbol)
+        feat_df = build_stationary_features(df, horizon=req.horizon)
+        if feat_df.empty:
+            raise ValueError(f"Insufficient OHLCV history for {req.symbol}")
+
+        latest_ts = str(feat_df.iloc[-1]["ts"])
+        use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
+        if req.include_attributions and not use_tfm:
+            cached = self.storage.get_forecast_cache(req.symbol, req.horizon, latest_ts)
+            if cached is not None:
+                return cached
+
+        loaded = self.storage.load_latest_model(req.symbol, req.horizon)
+        if loaded is None:
+            self.train_symbol(req.symbol, horizon=req.horizon, force=True)
+            loaded = self.storage.load_latest_model(req.symbol, req.horizon)
+        assert loaded is not None
+        model, _ = loaded
+
+        latest_row = feat_df.iloc[-1]
+        bayes_pred = model.predict_row(latest_row)
+
+        returns = feat_df["ret_1d"].to_numpy(dtype=float)
+        tfm_res = self.timesfm.forecast_returns(returns, horizon=req.horizon) if use_tfm else None
+
+        vol_est = estimate_conditional_volatility(returns, expected_mean=bayes_pred.mean, horizon=req.horizon)
+        ensemble = combine_forecasts(bayes_pred, vol_est, tfm_res)
+        vol_tail = estimate_conditional_volatility(returns, expected_mean=ensemble.mean, horizon=req.horizon)
+        stat_info = check_stationarity(returns)
+        corp_jumps = detect_corporate_action_jumps(df)
+        if corp_jumps:
+            stat_info["corporate_action_jumps"] = corp_jumps[-5:]
+
+        result = {
+            "mean": ensemble.mean,
+            "variance": ensemble.variance,
+            "symbol": req.symbol,
+            "horizon": req.horizon,
+            "std_dev": float(np.sqrt(ensemble.variance)),
+            "var_95": vol_tail.var_95,
+            "cvar_95": vol_tail.cvar_95,
+            "components": ensemble.components,
+            "attributions": bayes_pred.attributions if req.include_attributions else None,
+            "stationarity": stat_info,
+        }
+        if req.include_attributions:
+            self.storage.set_forecast_cache(req.symbol, req.horizon, latest_ts, result)
+        return result
+
+    def optimize(self, req: OptimizeRequest) -> dict[str, Any]:
+        """Compute expected returns and Ledoit-Wolf mean-variance portfolio weights."""
+        mus: list[float] = []
+        ret_series: dict[str, pd.Series] = {}
+
+        for sym in req.symbols:
+            pred = self.predict_stock(
+                StockPredictRequest(symbol=sym, horizon=req.horizon, include_attributions=False)
+            )
+            mus.append(pred["mean"])
+            bars = self.storage.load_bars(sym, limit=req.lookback_days)
+            s = np.log(bars["close"].astype(float)).diff().dropna()
+            s.index = bars["ts"].iloc[1:].astype(str)
+            ret_series[sym] = s
+
+        returns_df = pd.DataFrame(ret_series)
+        return optimize_portfolio(
+            symbols=req.symbols,
+            expected_returns=np.asarray(mus, dtype=float),
+            returns_df=returns_df,
+            risk_aversion=req.risk_aversion,
+            max_weight=req.max_weight,
+            prev_weights=req.prev_weights,
+            turnover_penalty=req.turnover_penalty,
+        )
+
+    def backtest(self, symbol: str, horizon: int, train_window: int, step_size: int, cost_bps: float) -> dict[str, Any]:
+        """Run walk-forward backtest for a symbol."""
+        df = self._ensure_bars(symbol, min_rows=train_window + horizon + 35)
+        return run_walk_forward_backtest(
+            df_ohlcv=df,
+            horizon=horizon,
+            train_window=train_window,
+            step_size=step_size,
+            cost_bps=cost_bps,
+        )

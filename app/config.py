@@ -1,0 +1,65 @@
+"""Runtime configuration for the quantitative stock analysis engine."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Immutable application settings loaded from environment variables."""
+
+    db_path: Path
+    upstox_access_token: str | None
+    enable_upstox_ws: bool
+    upstox_ws_instruments: tuple[str, ...]
+    api_key: str | None
+    enable_timesfm: bool
+    timesfm_model_id: str
+    timesfm_max_context: int
+    timesfm_max_horizon: int
+    cpu_threads: int
+    buffer_train_threshold: int
+    drift_psi_threshold: float
+    drift_ks_alpha: float
+    default_horizon_days: int
+    risk_aversion: float
+    max_position_weight: float
+    transaction_cost_bps: float
+    slippage_bps: float
+
+
+def load_settings() -> Settings:
+    """Load settings from environment variables with OCI ARM64-safe defaults."""
+    base_dir = Path(__file__).resolve().parent.parent
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(base_dir / ".env", override=False)
+    except ImportError:
+        pass
+    default_db = base_dir / "data" / "engine.db"
+    raw_ws_inst = os.getenv("UPSTOX_WS_INSTRUMENTS", "")
+    ws_instruments = tuple(s.strip() for s in raw_ws_inst.split(",") if s.strip())
+    return Settings(
+        db_path=Path(os.getenv("ENGINE_DB_PATH", str(default_db))),
+        upstox_access_token=os.getenv("UPSTOX_ACCESS_TOKEN") or None,
+        enable_upstox_ws=os.getenv("ENABLE_UPSTOX_WS", "false").lower() in {"1", "true", "yes"},
+        upstox_ws_instruments=ws_instruments,
+        api_key=os.getenv("ENGINE_API_KEY") or None,
+        enable_timesfm=os.getenv("ENABLE_TIMESFM", "false").lower() in {"1", "true", "yes"},
+        timesfm_model_id=os.getenv("TIMESFM_MODEL_ID", "google/timesfm-2.5-200m-pytorch"),
+        timesfm_max_context=int(os.getenv("TIMESFM_MAX_CONTEXT", "512")),
+        timesfm_max_horizon=int(os.getenv("TIMESFM_MAX_HORIZON", "64")),
+        cpu_threads=int(os.getenv("ENGINE_CPU_THREADS", "4")),
+        buffer_train_threshold=int(os.getenv("BUFFER_TRAIN_THRESHOLD", "30")),
+        drift_psi_threshold=float(os.getenv("DRIFT_PSI_THRESHOLD", "0.20")),
+        drift_ks_alpha=float(os.getenv("DRIFT_KS_ALPHA", "0.01")),
+        default_horizon_days=int(os.getenv("DEFAULT_HORIZON_DAYS", "1")),
+        risk_aversion=float(os.getenv("RISK_AVERSION", "2.5")),
+        max_position_weight=float(os.getenv("MAX_POSITION_WEIGHT", "0.35")),
+        transaction_cost_bps=float(os.getenv("TRANSACTION_COST_BPS", "10.0")),
+        slippage_bps=float(os.getenv("SLIPPAGE_BPS", "5.0")),
+    )

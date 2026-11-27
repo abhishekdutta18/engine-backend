@@ -1,0 +1,99 @@
+"""Pydantic schemas for API requests and responses."""
+
+from __future__ import annotations
+
+from typing import Any
+from pydantic import BaseModel, Field
+
+
+class LegacyPredictRequest(BaseModel):
+    """Backward-compatible generic 3-feature prediction request."""
+
+    x1: float
+    x2: float
+    x3: float
+
+
+class StockPredictRequest(BaseModel):
+    """Quantitative stock return and uncertainty prediction request."""
+
+    symbol: str = Field(..., min_length=1, description="Ticker or Upstox instrument_key")
+    horizon: int = Field(default=1, ge=1, le=64)
+    include_attributions: bool = True
+    use_timesfm: bool | None = None
+
+
+class OHLCVBarInput(BaseModel):
+    """Single causal OHLCV bar for ingestion via /feed."""
+
+    symbol: str = Field(..., min_length=1)
+    ts: str = Field(..., description="ISO-8601 timestamp or YYYY-MM-DD")
+    open: float = Field(..., gt=0)
+    high: float = Field(..., gt=0)
+    low: float = Field(..., gt=0)
+    close: float = Field(..., gt=0)
+    volume: float = Field(default=0.0, ge=0)
+    source: str = Field(default="manual")
+
+
+class FeedBatchRequest(BaseModel):
+    """Batch ingestion payload for /feed."""
+
+    bars: list[OHLCVBarInput] = Field(default_factory=list)
+    fetch_symbol: str | None = Field(
+        default=None,
+        description="Optional symbol/instrument_key to fetch from Upstox/yfinance directly",
+    )
+    lookback_days: int = Field(default=365, ge=30, le=3650)
+
+
+class TrainRequest(BaseModel):
+    """Trigger training or drift-checked retraining for a symbol."""
+
+    symbol: str = Field(..., min_length=1)
+    horizon: int = Field(default=1, ge=1, le=20)
+    force: bool = False
+
+
+class OptimizeRequest(BaseModel):
+    """Portfolio mean-variance + CVaR optimization request."""
+
+    symbols: list[str] = Field(..., min_length=2, max_length=50)
+    horizon: int = Field(default=1, ge=1, le=20)
+    risk_aversion: float = Field(default=2.5, gt=0)
+    max_weight: float = Field(default=0.35, gt=0, le=1.0)
+    lookback_days: int = Field(default=252, ge=60, le=1500)
+    prev_weights: dict[str, float] | None = None
+    turnover_penalty: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class RollbackRequest(BaseModel):
+    """Rollback active model artifact to the previous version."""
+
+    symbol: str = Field(..., min_length=1)
+    horizon: int = Field(default=1, ge=1, le=20)
+
+
+class BacktestRequest(BaseModel):
+    """Walk-forward quantitative backtest request."""
+
+    symbol: str = Field(..., min_length=1)
+    horizon: int = Field(default=1, ge=1, le=20)
+    train_window: int = Field(default=120, ge=60, le=1000)
+    step_size: int = Field(default=5, ge=1, le=60)
+    cost_bps: float = Field(default=15.0, ge=0, le=200)
+
+
+class PredictResponse(BaseModel):
+    """Unified prediction response preserving mean and variance fields."""
+
+    mean: float
+    variance: float
+    symbol: str | None = None
+    horizon: int | None = None
+    std_dev: float | None = None
+    var_95: float | None = None
+    cvar_95: float | None = None
+    components: dict[str, Any] | None = None
+    attributions: dict[str, float] | None = None
+    stationarity: dict[str, Any] | None = None

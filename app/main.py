@@ -1,22 +1,167 @@
-from fastapi import FastAPI
-import numpy as np
+"""FastAPI application for BlogsPro Heavy Math, Statistical & TimesFM Stock Engine."""
 
-app = FastAPI()
+from __future__ import annotations
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from typing import AsyncIterator, Union
+
+import numpy as np
+from fastapi import Depends, FastAPI, Header, HTTPException
+
+from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
+from app.schemas import (
+    BacktestRequest,
+    FeedBatchRequest,
+    LegacyPredictRequest,
+    OptimizeRequest,
+    PredictResponse,
+    RollbackRequest,
+    StockPredictRequest,
+    TrainRequest,
+)
+from app.service import EngineService
+
+# Enforce OCI 4-OCPU thread caps before heavy numeric imports
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("MKL_NUM_THREADS", "4")
+
+
+@lru_cache(maxsize=1)
+def get_service() -> EngineService:
+    """Return singleton EngineService instance."""
+    return EngineService()
+
+
+def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    """Enforce X-API-Key on mutating routes when ENGINE_API_KEY is configured."""
+    expected = get_service().settings.api_key
+    if expected and x_api_key != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Manage optional Upstox V3 WebSocket background ingestion task."""
+    svc = get_service()
+    stop_event = asyncio.Event()
+    ws_task: asyncio.Task[None] | None = None
+
+    if svc.settings.enable_upstox_ws and svc.settings.upstox_access_token and svc.settings.upstox_ws_instruments:
+        aggregator = UpstoxTickAggregator()
+
+        async def _on_tick(msg: bytes | str) -> None:
+            feeds = parse_upstox_tick_payload(msg)
+            bars_by_sym = aggregator.ingest_feeds(feeds)
+            for sym, df in bars_by_sym.items():
+                svc.storage.upsert_bars(sym, df, source="upstox_ws_v3")
+
+        ws_task = asyncio.create_task(
+            svc.feed_router.upstox.stream_live_ticks(
+                instrument_keys=list(svc.settings.upstox_ws_instruments),
+                on_message=_on_tick,
+                stop_event=stop_event,
+            )
+        )
+
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if ws_task is not None:
+            ws_task.cancel()
+            try:
+                await ws_task
+            except asyncio.CancelledError:
+                pass
+
+
+app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.1.0", lifespan=lifespan)
+
 
 @app.get("/")
-def home():
+def home() -> dict[str, str]:
+    """Root health endpoint."""
     return {"message": "working"}
 
-@app.post("/predict")
-def predict(data: dict):
-    x1 = data["x1"]
-    x2 = data["x2"]
-    x3 = data["x3"]
 
-    mean = x1 + x2 + x3
-    variance = np.var([x1, x2, x3])
-
+@app.get("/health")
+def health() -> dict[str, object]:
+    """Detailed runtime capability status."""
+    svc = get_service()
     return {
-        "mean": mean,
-        "variance": float(variance)
+        "status": "ok",
+        "timesfm_enabled": svc.settings.enable_timesfm,
+        "upstox_configured": svc.settings.upstox_access_token is not None,
+        "upstox_ws_enabled": svc.settings.enable_upstox_ws,
+        "auth_enabled": svc.settings.api_key is not None,
+        "cpu_threads": svc.settings.cpu_threads,
     }
+
+
+@app.post("/feed", dependencies=[Depends(require_api_key)])
+def feed(req: FeedBatchRequest) -> dict[str, object]:
+    """Ingest OHLCV bars or pull from Upstox V3 / yfinance into the buffer."""
+    try:
+        return get_service().ingest_feed(req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/train", dependencies=[Depends(require_api_key)])
+def train(req: TrainRequest) -> dict[str, object]:
+    """Train or drift-check retrain model for a symbol."""
+    try:
+        return get_service().train_symbol(req.symbol, horizon=req.horizon, force=req.force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/rollback", dependencies=[Depends(require_api_key)])
+def rollback(req: RollbackRequest) -> dict[str, object]:
+    """Roll back active model to the previous version."""
+    try:
+        return get_service().rollback(req.symbol, horizon=req.horizon)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/predict", response_model=PredictResponse)
+def predict(data: Union[LegacyPredictRequest, StockPredictRequest]) -> PredictResponse:
+    """Predict mean + variance for legacy {x1, x2, x3} or stock symbol payloads."""
+    if isinstance(data, LegacyPredictRequest):
+        mean = data.x1 + data.x2 + data.x3
+        variance = float(np.var([data.x1, data.x2, data.x3]))
+        return PredictResponse(mean=mean, variance=variance)
+
+    try:
+        result = get_service().predict_stock(data)
+        return PredictResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/optimize", dependencies=[Depends(require_api_key)])
+def optimize(req: OptimizeRequest) -> dict[str, object]:
+    """Optimize portfolio weights using Ledoit-Wolf covariance and mean-variance utility."""
+    try:
+        return get_service().optimize(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/backtest")
+def backtest(req: BacktestRequest) -> dict[str, object]:
+    """Run causal walk-forward quantitative backtest."""
+    try:
+        return get_service().backtest(
+            symbol=req.symbol,
+            horizon=req.horizon,
+            train_window=req.train_window,
+            step_size=req.step_size,
+            cost_bps=req.cost_bps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1,0 +1,93 @@
+"""Causal walk-forward backtester with transaction costs, RankIC, and drawdown metrics."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr
+
+from app.data.features import build_stationary_features
+from app.models.bayesian_model import BayesianReturnModel
+
+
+def run_walk_forward_backtest(
+    df_ohlcv: pd.DataFrame,
+    horizon: int = 1,
+    train_window: int = 120,
+    step_size: int = 5,
+    cost_bps: float = 15.0,
+) -> dict[str, Any]:
+    """Run strictly causal walk-forward validation on OHLCV data."""
+    feat_df = build_stationary_features(df_ohlcv, horizon=horizon)
+    valid_df = feat_df.dropna(subset=["target_return"]).reset_index(drop=True)
+    if len(valid_df) < train_window + horizon + 10:
+        raise ValueError(
+            f"Insufficient history for walk-forward backtest ({len(valid_df)} < {train_window + horizon + 10})"
+        )
+
+    preds: list[float] = []
+    actuals: list[float] = []
+    net_returns: list[float] = []
+    prev_pos = 0.0
+    cost_rate = cost_bps / 10000.0
+
+    for idx in range(train_window + horizon, len(valid_df), max(step_size, horizon)):
+        # Exclude the last `horizon` training rows whose forward target overlaps `idx`
+        train_end = idx - horizon
+        train_start = max(0, train_end - train_window)
+        train_slice = valid_df.iloc[train_start:train_end]
+        if len(train_slice) < 30:
+            continue
+
+        model = BayesianReturnModel()
+        model.fit(train_slice)
+        pred = model.predict_row(valid_df.iloc[idx])
+        actual = float(valid_df.iloc[idx]["target_return"])
+
+        # Long-only signal scaled by inverse uncertainty, capped at 1.0
+        pos = 1.0 if pred.mean > 0 else 0.0
+        turnover = abs(pos - prev_pos)
+        net_ret = pos * actual - turnover * cost_rate
+        prev_pos = pos
+
+        preds.append(pred.mean)
+        actuals.append(actual)
+        net_returns.append(net_ret)
+
+    if not preds:
+        raise ValueError("Walk-forward loop produced zero evaluation steps")
+
+    preds_arr = np.asarray(preds, dtype=float)
+    acts_arr = np.asarray(actuals, dtype=float)
+    nets_arr = np.asarray(net_returns, dtype=float)
+
+    corr, pval = spearmanr(preds_arr, acts_arr)
+    rank_ic = float(corr) if np.isfinite(corr) else 0.0
+    rank_ic_p = float(pval) if np.isfinite(pval) else 1.0
+
+    dir_acc = float(np.mean((preds_arr > 0) == (acts_arr > 0)))
+    rmse = float(np.sqrt(np.mean((preds_arr - acts_arr) ** 2)))
+
+    equity = np.exp(np.cumsum(nets_arr))
+    cum_ret = float(equity[-1] - 1.0)
+    running_max = np.maximum.accumulate(np.insert(equity, 0, 1.0))[1:]
+    max_dd = float(np.min(equity / running_max - 1.0))
+
+    periods_per_year = 252.0 / max(step_size, horizon)
+    std_net = float(np.std(nets_arr, ddof=1)) if len(nets_arr) > 1 else 0.0
+    ann_sharpe = float((np.mean(nets_arr) / std_net) * np.sqrt(periods_per_year)) if std_net > 1e-12 else 0.0
+
+    return {
+        "n_steps": int(len(preds)),
+        "horizon": int(horizon),
+        "rank_ic": rank_ic,
+        "rank_ic_pvalue": rank_ic_p,
+        "directional_accuracy": dir_acc,
+        "rmse": rmse,
+        "cumulative_return": cum_ret,
+        "annualized_sharpe": ann_sharpe,
+        "max_drawdown": max_dd,
+        "cost_bps": float(cost_bps),
+    }

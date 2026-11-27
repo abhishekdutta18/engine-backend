@@ -1,0 +1,187 @@
+"""Upstox V3 REST (Historical Candles, Market Quotes) and WebSocket V3 feed client."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from datetime import date, timedelta
+from typing import Any, Awaitable, Callable
+from urllib.parse import quote
+
+import pandas as pd
+import requests
+
+logger = logging.getLogger(__name__)
+
+UPSTOX_V3_BASE = "https://api.upstox.com/v3"
+
+
+class UpstoxFeedClient:
+    """Server-side Upstox V3 REST & WebSocket market data client."""
+
+    def __init__(self, access_token: str | None = None, timeout: float = 15.0) -> None:
+        self.access_token = access_token
+        self.timeout = timeout
+
+    def _headers(self, require_auth: bool = False) -> dict[str, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.access_token:
+            headers["Authorization"] = f"Bearer {self.access_token}"
+        elif require_auth:
+            raise RuntimeError("UPSTOX_ACCESS_TOKEN is required for authenticated Upstox endpoints")
+        return headers
+
+    def fetch_historical_candles(
+        self,
+        instrument_key: str,
+        unit: str = "days",
+        interval: int = 1,
+        to_date: str | None = None,
+        from_date: str | None = None,
+        lookback_days: int = 365,
+    ) -> pd.DataFrame:
+        """Fetch historical OHLCV candles from Upstox V3 API."""
+        end_dt = date.fromisoformat(to_date) if to_date else date.today()
+        start_dt = date.fromisoformat(from_date) if from_date else (end_dt - timedelta(days=lookback_days))
+        encoded_key = quote(instrument_key, safe="")
+        url = (
+            f"{UPSTOX_V3_BASE}/historical-candle/"
+            f"{encoded_key}/{unit}/{interval}/{end_dt.isoformat()}/{start_dt.isoformat()}"
+        )
+        resp = requests.get(url, headers=self._headers(require_auth=False), timeout=self.timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+        candles = payload.get("data", {}).get("candles", [])
+        if not candles:
+            return pd.DataFrame(columns=["ts", "open", "high", "low", "close", "volume"])
+
+        rows = [
+            {
+                "ts": str(c[0])[:10] if unit == "days" else str(c[0]),
+                "open": float(c[1]),
+                "high": float(c[2]),
+                "low": float(c[3]),
+                "close": float(c[4]),
+                "volume": float(c[5]) if len(c) > 5 else 0.0,
+            }
+            for c in candles
+            if len(c) >= 5
+        ]
+        df = pd.DataFrame(rows)
+        return df.sort_values("ts").reset_index(drop=True)
+
+    def fetch_market_quote(self, instrument_keys: list[str]) -> dict[str, Any]:
+        """Fetch live OHLC/LTP quotes from Upstox V3 Market Quote API."""
+        url = f"{UPSTOX_V3_BASE}/market-quote/ohlc"
+        params = {"instrument_key": ",".join(instrument_keys), "interval": "1d"}
+        resp = requests.get(url, headers=self._headers(require_auth=True), params=params, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json().get("data", {})
+
+    def authorize_websocket(self) -> str:
+        """Obtain an authorized WebSocket V3 feed URL from Upstox."""
+        url = f"{UPSTOX_V3_BASE}/feed/market-data-feed/authorize"
+        resp = requests.get(url, headers=self._headers(require_auth=True), timeout=self.timeout)
+        resp.raise_for_status()
+        ws_url = resp.json().get("data", {}).get("authorized_redirect_uri")
+        if not ws_url:
+            raise RuntimeError("Upstox authorize endpoint did not return authorized_redirect_uri")
+        return ws_url
+
+    async def stream_live_ticks(
+        self,
+        instrument_keys: list[str],
+        on_message: Callable[[bytes | str], Awaitable[None]],
+        mode: str = "full",
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        """Stream live ticks from Upstox WebSocket V3 until stop_event is set."""
+        import websockets  # local import so REST-only tests need no WS loop
+
+        ws_url = self.authorize_websocket()
+        sub_payload = json.dumps(
+            {
+                "guid": str(uuid.uuid4()),
+                "method": "sub",
+                "data": {"mode": mode, "instrumentKeys": instrument_keys},
+            }
+        ).encode("utf-8")
+
+        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
+            await ws.send(sub_payload)
+            while stop_event is None or not stop_event.is_set():
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                    await on_message(msg)
+                except asyncio.TimeoutError:
+                    continue
+                except Exception as exc:
+                    logger.warning("Upstox WebSocket stream interrupted: %s", exc)
+                    break
+
+
+def parse_upstox_tick_payload(raw: bytes | str) -> dict[str, dict[str, float]]:
+    """Decode Upstox V3 WebSocket JSON or Protobuf binary tick message into {symbol: tick}."""
+    if isinstance(raw, str):
+        data = json.loads(raw)
+        return data.get("feeds", {})
+
+    # Try UTF-8 JSON first, then fall back to Upstox SDK Protobuf decoder
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        return data.get("feeds", {})
+    except Exception:
+        pass
+
+    try:
+        from google.protobuf.json_format import MessageToDict
+        import upstox_client.feeder.proto.MarketDataFeedV3_pb2 as pb
+
+        feed_resp = pb.FeedResponse()
+        feed_resp.ParseFromString(raw)
+        return MessageToDict(feed_resp).get("feeds", {})
+    except Exception as exc:
+        logger.debug("Unable to decode Upstox binary frame: %s", exc)
+        return {}
+
+
+class UpstoxTickAggregator:
+    """Aggregates streaming Upstox ticks into daily OHLCV DataFrames per symbol."""
+
+    def __init__(self) -> None:
+        self._bars: dict[tuple[str, str], dict[str, float]] = {}
+
+    def ingest_feeds(self, feeds: dict[str, Any], ts_date: str | None = None) -> dict[str, pd.DataFrame]:
+        """Update in-memory daily OHLCV bars from decoded Upstox feeds."""
+        day = ts_date or date.today().isoformat()
+        updated_symbols: set[str] = set()
+
+        for symbol, entry in feeds.items():
+            ff = entry.get("fullFeed", entry)
+            mff = ff.get("marketFF", ff.get("indexFF", ff))
+            ltpc = mff.get("ltpc", entry.get("ltpc", {}))
+            ltp = ltpc.get("ltp")
+            if ltp is None:
+                continue
+            price = float(ltp)
+            if price <= 0:
+                continue
+            vol = float(mff.get("vtt", ltpc.get("ltq", 0.0)) or 0.0)
+
+            key = (symbol, day)
+            if key not in self._bars:
+                self._bars[key] = {"open": price, "high": price, "low": price, "close": price, "volume": vol}
+            else:
+                bar = self._bars[key]
+                bar["high"] = max(bar["high"], price)
+                bar["low"] = min(bar["low"], price)
+                bar["close"] = price
+                bar["volume"] = max(bar["volume"], vol)
+            updated_symbols.add(symbol)
+
+        return {
+            sym: pd.DataFrame([{"ts": day, **self._bars[(sym, day)]}])
+            for sym in updated_symbols
+        }

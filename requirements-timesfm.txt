@@ -1,0 +1,3 @@
+# Optional TimesFM 2.5 (200M) CPU runtime for OCI Always Free ARM64 (24 GB RAM / 4 OCPUs)
+# Install separately: pip install -r requirements-timesfm.txt
+timesfm[cpu]>=1.3.0
