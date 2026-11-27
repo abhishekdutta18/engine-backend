@@ -220,7 +220,7 @@ class EngineService:
             forecast_path.append(
                 {
                     "step": k,
-                    "label": f"+{k}{req.timeframe}",
+                    "label": f"+{k} ({req.timeframe})",
                     "mean": float(last_close * np.exp(mu_k)),
                     "upper_95": float(last_close * np.exp(mu_k + 1.96 * std_k)),
                     "lower_95": float(last_close * np.exp(mu_k - 1.96 * std_k)),

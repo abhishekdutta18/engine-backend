@@ -51,9 +51,9 @@ class MarketFeedRouter:
     def _parse_timeframe(timeframe: str) -> tuple[str, int, str, int]:
         """Map timeframe string to (upstox_unit, upstox_interval, yf_interval, max_lookback_days)."""
         mapping = {
-            "5m": ("minutes", 5, "5m", 30),
-            "15m": ("minutes", 15, "15m", 45),
-            "1h": ("hours", 1, "1h", 180),
+            "5m": ("minutes", 5, "5m", 25),
+            "15m": ("minutes", 15, "15m", 28),
+            "1h": ("hours", 1, "1h", 85),
             "1d": ("days", 1, "1d", 3650),
             "1w": ("weeks", 1, "1wk", 3650),
         }
