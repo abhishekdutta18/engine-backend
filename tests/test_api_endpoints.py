@@ -52,6 +52,9 @@ def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     inst_resp = client.get("/instruments?q=RELIANCE")
     assert inst_resp.status_code == 200
     assert inst_resp.json()["total"] >= 1
+    static_resp = client.get("/static/chart-engine/index.js")
+    assert static_resp.status_code == 200
+    assert "renderChart" in static_resp.text
     legacy = client.post("/predict", json={"x1": 1.0, "x2": 2.0, "x3": 3.0})
     assert legacy.status_code == 200
     assert legacy.json()["mean"] == 6.0
@@ -91,3 +94,7 @@ def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     rb_resp = client.post("/rollback", json={"symbol": "NSE_EQ|TESTA", "horizon": 1})
     assert rb_resp.status_code == 200
     assert rb_resp.json()["status"] == "rolled_back"
+
+    cs_resp = client.get("/chart-spec?symbol=NSE_EQ|TESTA&kind=candlestick")
+    assert cs_resp.status_code == 200
+    assert cs_resp.json()["type"] == "candlestick"

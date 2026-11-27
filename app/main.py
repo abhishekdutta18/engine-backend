@@ -12,6 +12,7 @@ from typing import AsyncIterator, Union
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.data.instruments import InstrumentCatalog
 from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
@@ -82,6 +83,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.1.0", lifespan=lifespan)
+app.mount(
+    "/static",
+    StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),
+    name="static",
+)
 
 
 @app.get("/")
@@ -108,6 +114,17 @@ def instruments(q: str = "", exchange: str = "ALL", limit: int = 30) -> dict[str
 def adaptive_status(symbol: str, horizon: int = 1, timeframe: str = "1d") -> dict[str, object]:
     """Return Adaptive Alpha auto-correction state for a symbol."""
     return get_service().reconcile_adaptive_alpha(symbol=symbol, horizon=horizon, timeframe=timeframe)
+
+
+@app.get("/chart-spec")
+def chart_spec(
+    symbol: str, timeframe: str = "1d", horizon: int = 5, kind: str = "candlestick"
+) -> dict[str, object]:
+    """Return a BlogsPro chart-engine spec (candlestick or forecast line)."""
+    try:
+        return get_service().build_chart_spec(symbol=symbol, timeframe=timeframe, horizon=horizon, kind=kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/health")

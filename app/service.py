@@ -364,3 +364,51 @@ class EngineService:
             step_size=step_size,
             cost_bps=cost_bps,
         )
+
+    def build_chart_spec(
+        self, symbol: str, timeframe: str = "1d", horizon: int = 5, kind: str = "candlestick"
+    ) -> dict[str, Any]:
+        """Build a BlogsPro chart-engine compatible specification (max 60 categories)."""
+        df = self._ensure_bars(symbol, min_rows=10, timeframe=timeframe)
+        if df.empty:
+            raise ValueError(f"No OHLCV bars available for {symbol} ({timeframe})")
+
+        tail = df.tail(55)
+        if kind == "forecast":
+            pred = self.predict_stock(
+                StockPredictRequest(symbol=symbol, horizon=horizon, timeframe=timeframe, include_attributions=False)
+            )
+            hist_slice = tail.tail(max(10, 55 - horizon))
+            rows: list[list[Any]] = [["Date", "Close / Mean", "Upper 95%", "Lower 95%"]]
+            for _, r in hist_slice.iterrows():
+                c = round(float(r["close"]), 2)
+                rows.append([str(r["ts"]), c, None, None])
+            for pt in pred.get("forecast_path") or []:
+                rows.append([pt["label"], round(pt["mean"], 2), round(pt["upper_95"], 2), round(pt["lower_95"], 2)])
+            return {
+                "type": "line",
+                "title": f"{symbol} ({timeframe}) · Forecast Cone",
+                "subtitle": f"Horizon +{horizon} ({timeframe}) · 95% Confidence Band",
+                "source": "BlogsPro Quant Engine (BayesianRidge + GARCH + TimesFM)",
+                "dashed": ["Upper 95%", "Lower 95%"],
+                "data": rows,
+            }
+
+        rows = [["Date", "Open", "High", "Low", "Close"]]
+        for _, r in tail.iterrows():
+            rows.append(
+                [
+                    str(r["ts"]),
+                    round(float(r["open"]), 2),
+                    round(float(r["high"]), 2),
+                    round(float(r["low"]), 2),
+                    round(float(r["close"]), 2),
+                ]
+            )
+        return {
+            "type": "candlestick",
+            "title": f"{symbol} ({timeframe}) · OHLC",
+            "subtitle": f"Last {len(tail)} bars",
+            "source": "Upstox V3 / yfinance via BlogsPro Quant Engine",
+            "data": rows,
+        }

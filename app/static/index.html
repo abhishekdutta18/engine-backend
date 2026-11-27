@@ -391,9 +391,10 @@
       <div id="predStatus" class="status-banner hidden"></div>
       <div id="predResults" class="hidden">
         <div class="kpi-grid" id="predKpis"></div>
+        <div id="bpCandleWrap"></div>
         <div class="chart-wrap">
           <div class="chart-title">
-            <span>Price History (60d) &amp; 95% Forecast Cone</span>
+            <span>Price History &amp; 95% Forecast Cone</span>
             <span id="predChartMeta" style="font-family:var(--mono);"></span>
           </div>
           <svg id="predChart" class="chart-svg" viewBox="0 0 720 220" preserveAspectRatio="none"></svg>
@@ -526,9 +527,22 @@
     </section>
   </div>
 
-  <script>
+  <script type="module">
     const BASE = window.location.pathname.replace(/\/ui\/?$/, "");
     const apiUrl = (path) => `${BASE}${path}`;
+
+    let bpRenderChart = null;
+    try {
+      const mod = await import(`${BASE}/static/chart-engine/index.js`);
+      bpRenderChart = mod.renderChart;
+      if (mod.chartCss) {
+        const st = document.createElement("style");
+        st.textContent = mod.chartCss;
+        document.head.appendChild(st);
+      }
+    } catch (e) {
+      console.warn("BlogsPro chart-engine fallback active:", e);
+    }
 
     const headers = () => ({ "Content-Type": "application/json" });
 
@@ -758,6 +772,20 @@
         document.getElementById("predChartMeta").textContent = fb
           ? `Last: ${fb.last_close.toFixed(2)} → Proj: ${fb.projected_mean.toFixed(2)} [${fb.lower_95.toFixed(2)}, ${fb.upper_95.toFixed(2)}]`
           : "";
+
+        // Render BlogsPro Candlestick OHLC Chart via BlogsPro chart-engine
+        const candleEl = document.getElementById("bpCandleWrap");
+        if (bpRenderChart) {
+          try {
+            const cRes = await fetch(
+              apiUrl(`/chart-spec?symbol=${encodeURIComponent(predSymbol.value.trim())}&timeframe=${encodeURIComponent(document.getElementById("predTf").value)}&kind=candlestick`)
+            );
+            if (cRes.ok) {
+              const spec = await cRes.json();
+              candleEl.innerHTML = bpRenderChart(spec, { theme: "light" });
+            }
+          } catch {}
+        }
 
         const attrs = Object.entries(d.attributions || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
         const maxAbs = Math.max(...attrs.map(([, v]) => Math.abs(v)), 1e-9);
