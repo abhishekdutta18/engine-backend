@@ -364,8 +364,18 @@
           <input type="text" id="predSymbol" value="NSE_EQ|INE002A01018" required />
         </div>
         <div>
-          <label for="predHorizon">Horizon (Days)</label>
-          <input type="number" id="predHorizon" value="1" min="1" max="64" required />
+          <label for="predHorizon">Horizon (Bars)</label>
+          <input type="number" id="predHorizon" value="5" min="1" max="64" required />
+        </div>
+        <div>
+          <label for="predTf">Time Band</label>
+          <select id="predTf">
+            <option value="1d" selected>1 Day (1d)</option>
+            <option value="1w">1 Week (1w)</option>
+            <option value="1h">1 Hour (1h)</option>
+            <option value="15m">15 Min (15m)</option>
+            <option value="5m">5 Min (5m)</option>
+          </select>
         </div>
         <div class="checkbox-row">
           <input type="checkbox" id="predTimesfm" />
@@ -512,14 +522,17 @@
       }
       const W = 720, H = 220, padL = 54, padR = 16, padT = 14, padB = 26;
       const vals = points.map((p) => p.y);
-      if (options.band) {
+      const path = options.path || [];
+      if (path.length) {
+        path.forEach((pt) => vals.push(pt.upper_95, pt.lower_95, pt.mean));
+      } else if (options.band) {
         vals.push(options.band.upper, options.band.lower, options.band.mean);
       }
       if (options.baseline !== undefined) vals.push(options.baseline);
       const minY = Math.min(...vals);
       const maxY = Math.max(...vals);
       const spanY = Math.max(maxY - minY, 1e-9);
-      const totalPts = options.band ? points.length + 1 : points.length;
+      const totalPts = path.length ? points.length + path.length : (options.band ? points.length + 1 : points.length);
 
       const xAt = (i) => padL + (i / Math.max(totalPts - 1, 1)) * (W - padL - padR);
       const yAt = (v) => H - padB - ((v - minY) / spanY) * (H - padT - padB);
@@ -533,7 +546,23 @@
         const by = yAt(options.baseline).toFixed(1);
         extra += `<line x1="${padL}" y1="${by}" x2="${W - padR}" y2="${by}" stroke="#a8a59b" stroke-dasharray="4 4" stroke-width="1"/>`;
       }
-      if (options.band) {
+      if (path.length) {
+        const lastIdx = points.length - 1;
+        const lx = xAt(lastIdx).toFixed(1), ly = yAt(points[lastIdx].y).toFixed(1);
+        const upperPts = [`${lx},${ly}`];
+        const lowerPts = [];
+        const meanCmds = [`M${lx},${ly}`];
+        path.forEach((pt, idx) => {
+          const xi = xAt(points.length + idx).toFixed(1);
+          upperPts.push(`${xi},${yAt(pt.upper_95).toFixed(1)}`);
+          lowerPts.unshift(`${xi},${yAt(pt.lower_95).toFixed(1)}`);
+          meanCmds.push(`L${xi},${yAt(pt.mean).toFixed(1)}`);
+        });
+        extra += `<polygon points="${upperPts.concat(lowerPts).join(" ")}" fill="rgba(19,78,74,0.18)"/>`;
+        extra += `<path d="${meanCmds.join(" ")}" fill="none" stroke="#134e4a" stroke-width="2" stroke-dasharray="4 3"/>`;
+        const endPt = path[path.length - 1];
+        extra += `<circle cx="${xAt(points.length + path.length - 1).toFixed(1)}" cy="${yAt(endPt.mean).toFixed(1)}" r="3.5" fill="#134e4a"/>`;
+      } else if (options.band) {
         const lastIdx = points.length - 1;
         const nextIdx = points.length;
         const lx = xAt(lastIdx).toFixed(1), ly = yAt(points[lastIdx].y).toFixed(1);
@@ -547,7 +576,7 @@
       }
 
       const firstTs = points[0].ts;
-      const lastTs = points[points.length - 1].ts;
+      const lastTs = path.length ? path[path.length - 1].label : points[points.length - 1].ts;
       svgEl.innerHTML = `
         <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
         <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
@@ -672,6 +701,7 @@
           body: JSON.stringify({
             symbol: predSymbol.value.trim(),
             horizon: Number(document.getElementById("predHorizon").value),
+            timeframe: document.getElementById("predTf").value,
             use_timesfm: document.getElementById("predTimesfm").checked,
             include_attributions: true,
           }),
@@ -695,6 +725,7 @@
         const histPts = (d.history_series || []).map((p) => ({ ts: p.ts, y: p.close }));
         const fb = d.forecast_band;
         renderLineChart(document.getElementById("predChart"), histPts, {
+          path: d.forecast_path || [],
           band: fb ? { mean: fb.projected_mean, upper: fb.upper_95, lower: fb.lower_95 } : null,
         });
         document.getElementById("predChartMeta").textContent = fb

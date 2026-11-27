@@ -68,12 +68,13 @@ def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     assert train_resp.status_code == 200
     assert train_resp.json()["status"] == "trained"
 
-    pred_resp = client.post("/predict", json={"symbol": "NSE_EQ|TESTA", "horizon": 1})
+    pred_resp = client.post("/predict", json={"symbol": "NSE_EQ|TESTA", "horizon": 5, "timeframe": "1d"})
     assert pred_resp.status_code == 200
     body = pred_resp.json()
     assert body["variance"] > 0
     assert body["attributions"] is not None
     assert "ret_1d" in body["attributions"]
+    assert len(body["forecast_path"]) == 5
 
     # 4. Optimize portfolio & Run backtest
     opt_resp = client.post("/optimize", json={"symbols": ["NSE_EQ|TESTA", "NSE_EQ|TESTB"], "max_weight": 0.6})

@@ -37,6 +37,11 @@ class EngineService:
             adapter_dir=self.settings.db_path.parent / "timesfm_lora_adapter",
         )
 
+    @staticmethod
+    def _storage_symbol(symbol: str, timeframe: str = "1d") -> str:
+        """Namespace non-daily timeframes in SQLite while keeping 1d backward-compatible."""
+        return symbol if timeframe == "1d" else f"{symbol}@{timeframe}"
+
     def ingest_feed(self, req: FeedBatchRequest) -> dict[str, Any]:
         """Ingest manual OHLCV bars or fetch directly from Upstox/yfinance into the buffer."""
         ingested: dict[str, int] = {}
@@ -49,41 +54,51 @@ class EngineService:
             for sym, rows in by_sym.items():
                 src = str(rows[-1].get("source", "manual"))
                 df = sanitize_ohlcv(pd.DataFrame(rows))
-                ingested[sym] = self.storage.upsert_bars(sym, df, source=src)
+                store_sym = self._storage_symbol(sym, req.timeframe)
+                ingested[sym] = self.storage.upsert_bars(store_sym, df, source=src)
                 sources[sym] = src
 
         if req.fetch_symbol:
-            df, src = self.feed_router.fetch_daily(req.fetch_symbol, lookback_days=req.lookback_days)
-            ingested[req.fetch_symbol] = self.storage.upsert_bars(req.fetch_symbol, df, source=src)
+            df, src = self.feed_router.fetch_bars(
+                req.fetch_symbol, lookback_days=req.lookback_days, timeframe=req.timeframe
+            )
+            store_sym = self._storage_symbol(req.fetch_symbol, req.timeframe)
+            ingested[req.fetch_symbol] = self.storage.upsert_bars(store_sym, df, source=src)
             sources[req.fetch_symbol] = src
 
         auto_trained: dict[str, Any] = {}
         for sym in ingested:
-            pending = self.storage.pending_buffer_count(sym)
+            store_sym = self._storage_symbol(sym, req.timeframe)
+            pending = self.storage.pending_buffer_count(store_sym)
             if pending >= self.settings.buffer_train_threshold:
                 try:
-                    auto_trained[sym] = self.train_symbol(sym, horizon=self.settings.default_horizon_days)
+                    auto_trained[sym] = self.train_symbol(
+                        sym, horizon=self.settings.default_horizon_days, timeframe=req.timeframe
+                    )
                 except ValueError:
                     pass
 
         return {
             "ingested": ingested,
             "sources": sources,
+            "timeframe": req.timeframe,
             "auto_trained": auto_trained,
         }
 
-    def _ensure_bars(self, symbol: str, min_rows: int = 80) -> pd.DataFrame:
-        df = self.storage.load_bars(symbol)
+    def _ensure_bars(self, symbol: str, min_rows: int = 80, timeframe: str = "1d") -> pd.DataFrame:
+        store_sym = self._storage_symbol(symbol, timeframe)
+        df = self.storage.load_bars(store_sym)
         if len(df) < min_rows:
-            fetched, src = self.feed_router.fetch_daily(symbol, lookback_days=365)
+            fetched, src = self.feed_router.fetch_bars(symbol, lookback_days=365, timeframe=timeframe)
             if not fetched.empty:
-                self.storage.upsert_bars(symbol, fetched, source=src)
-                df = self.storage.load_bars(symbol)
+                self.storage.upsert_bars(store_sym, fetched, source=src)
+                df = self.storage.load_bars(store_sym)
         return df
 
-    def train_symbol(self, symbol: str, horizon: int = 1, force: bool = False) -> dict[str, Any]:
+    def train_symbol(self, symbol: str, horizon: int = 1, force: bool = False, timeframe: str = "1d") -> dict[str, Any]:
         """Train (or drift-check and retrain) BayesianReturnModel for a symbol."""
-        df = self._ensure_bars(symbol)
+        store_sym = self._storage_symbol(symbol, timeframe)
+        df = self._ensure_bars(symbol, timeframe=timeframe)
         feat_df = build_stationary_features(df, horizon=horizon)
         train_df = feat_df.dropna(subset=["target_return"]).copy()
         if len(train_df) < 30:
@@ -98,12 +113,12 @@ class EngineService:
             ks_alpha=self.settings.drift_ks_alpha,
         )
 
-        existing = self.storage.load_latest_model(symbol, horizon)
+        existing = self.storage.load_latest_model(store_sym, horizon)
         if existing is not None and not force and not drift_info["drift_detected"]:
-            pending = self.storage.pending_buffer_count(symbol)
+            pending = self.storage.pending_buffer_count(store_sym)
             if pending < self.settings.buffer_train_threshold:
                 _, metrics = existing
-                self.storage.log_drift(symbol, drift_info["psi"], drift_info["ks_pvalue"], False)
+                self.storage.log_drift(store_sym, drift_info["psi"], drift_info["ks_pvalue"], False)
                 return {"status": "skipped_no_drift", "drift": drift_info, "metrics": metrics}
 
         # Chronological 80/20 split with `horizon` purged boundary rows to prevent multi-step leakage
@@ -137,33 +152,34 @@ class EngineService:
             # Refit on full train_df after passing challenger gate
             challenger.fit(train_df)
 
-        self.storage.save_model(symbol, horizon, challenger, metrics, activate=activate)
-        self.storage.mark_buffer_processed(symbol)
-        self.storage.log_drift(symbol, drift_info["psi"], drift_info["ks_pvalue"], activate)
-        return {"status": status, "drift": drift_info, "metrics": metrics}
+        self.storage.save_model(store_sym, horizon, challenger, metrics, activate=activate)
+        self.storage.mark_buffer_processed(store_sym)
+        self.storage.log_drift(store_sym, drift_info["psi"], drift_info["ks_pvalue"], activate)
+        return {"status": status, "timeframe": timeframe, "drift": drift_info, "metrics": metrics}
 
     def rollback(self, symbol: str, horizon: int = 1) -> dict[str, Any]:
         """Roll back to the previous model artifact for (symbol, horizon)."""
         return self.storage.rollback_model(symbol, horizon)
 
     def predict_stock(self, req: StockPredictRequest) -> dict[str, Any]:
-        """Predict mean, variance, tail risk, and attributions for a stock."""
-        df = self._ensure_bars(req.symbol)
+        """Predict mean, variance, tail risk, multi-step time-band path, and attributions."""
+        store_sym = self._storage_symbol(req.symbol, req.timeframe)
+        df = self._ensure_bars(req.symbol, timeframe=req.timeframe)
         feat_df = build_stationary_features(df, horizon=req.horizon)
         if feat_df.empty:
-            raise ValueError(f"Insufficient OHLCV history for {req.symbol}")
+            raise ValueError(f"Insufficient OHLCV history for {req.symbol} ({req.timeframe})")
 
         latest_ts = str(feat_df.iloc[-1]["ts"])
         use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
         if req.include_attributions and not use_tfm:
-            cached = self.storage.get_forecast_cache(req.symbol, req.horizon, latest_ts)
-            if cached is not None and "history_series" in cached:
+            cached = self.storage.get_forecast_cache(store_sym, req.horizon, latest_ts)
+            if cached is not None and "forecast_path" in cached:
                 return cached
 
-        loaded = self.storage.load_latest_model(req.symbol, req.horizon)
+        loaded = self.storage.load_latest_model(store_sym, req.horizon)
         if loaded is None:
-            self.train_symbol(req.symbol, horizon=req.horizon, force=True)
-            loaded = self.storage.load_latest_model(req.symbol, req.horizon)
+            self.train_symbol(req.symbol, horizon=req.horizon, force=True, timeframe=req.timeframe)
+            loaded = self.storage.load_latest_model(store_sym, req.horizon)
         assert loaded is not None
         model, _ = loaded
 
@@ -194,11 +210,29 @@ class EngineService:
             "lower_95": float(last_close * np.exp(ensemble.mean - 1.96 * std_h)),
         }
 
+        # Multi-step time-band trajectory (step k=1..horizon with sqrt(k) uncertainty scaling)
+        h_steps = max(req.horizon, 1)
+        forecast_path = []
+        for k in range(1, h_steps + 1):
+            frac = k / h_steps
+            mu_k = ensemble.mean * frac
+            std_k = std_h * np.sqrt(frac)
+            forecast_path.append(
+                {
+                    "step": k,
+                    "label": f"+{k}{req.timeframe}",
+                    "mean": float(last_close * np.exp(mu_k)),
+                    "upper_95": float(last_close * np.exp(mu_k + 1.96 * std_k)),
+                    "lower_95": float(last_close * np.exp(mu_k - 1.96 * std_k)),
+                }
+            )
+
         result = {
             "mean": ensemble.mean,
             "variance": ensemble.variance,
             "symbol": req.symbol,
             "horizon": req.horizon,
+            "timeframe": req.timeframe,
             "std_dev": std_h,
             "var_95": vol_tail.var_95,
             "cvar_95": vol_tail.cvar_95,
@@ -207,9 +241,10 @@ class EngineService:
             "stationarity": stat_info,
             "history_series": hist_tail,
             "forecast_band": forecast_band,
+            "forecast_path": forecast_path,
         }
-        if req.include_attributions:
-            self.storage.set_forecast_cache(req.symbol, req.horizon, latest_ts, result)
+        if req.include_attributions and not use_tfm:
+            self.storage.set_forecast_cache(store_sym, req.horizon, latest_ts, result)
         return result
 
     def optimize(self, req: OptimizeRequest) -> dict[str, Any]:
@@ -239,9 +274,11 @@ class EngineService:
             horizon=req.horizon,
         )
 
-    def backtest(self, symbol: str, horizon: int, train_window: int, step_size: int, cost_bps: float) -> dict[str, Any]:
+    def backtest(
+        self, symbol: str, horizon: int, train_window: int, step_size: int, cost_bps: float, timeframe: str = "1d"
+    ) -> dict[str, Any]:
         """Run walk-forward backtest for a symbol."""
-        df = self._ensure_bars(symbol, min_rows=train_window + horizon + 35)
+        df = self._ensure_bars(symbol, min_rows=train_window + horizon + 35, timeframe=timeframe)
         return run_walk_forward_backtest(
             df_ohlcv=df,
             horizon=horizon,

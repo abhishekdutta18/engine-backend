@@ -19,6 +19,7 @@ class StockPredictRequest(BaseModel):
 
     symbol: str = Field(..., min_length=1, description="Ticker or Upstox instrument_key")
     horizon: int = Field(default=1, ge=1, le=64)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
     include_attributions: bool = True
     use_timesfm: bool | None = None
 
@@ -44,7 +45,8 @@ class FeedBatchRequest(BaseModel):
         default=None,
         description="Optional symbol/instrument_key to fetch from Upstox/yfinance directly",
     )
-    lookback_days: int = Field(default=365, ge=30, le=3650)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    lookback_days: int = Field(default=365, ge=5, le=3650)
 
 
 class TrainRequest(BaseModel):
@@ -52,6 +54,7 @@ class TrainRequest(BaseModel):
 
     symbol: str = Field(..., min_length=1)
     horizon: int = Field(default=1, ge=1, le=20)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
     force: bool = False
 
 
@@ -79,6 +82,7 @@ class BacktestRequest(BaseModel):
 
     symbol: str = Field(..., min_length=1)
     horizon: int = Field(default=1, ge=1, le=20)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
     train_window: int = Field(default=120, ge=60, le=1000)
     step_size: int = Field(default=5, ge=1, le=60)
     cost_bps: float = Field(default=15.0, ge=0, le=200)
@@ -91,6 +95,7 @@ class PredictResponse(BaseModel):
     variance: float
     symbol: str | None = None
     horizon: int | None = None
+    timeframe: str | None = None
     std_dev: float | None = None
     var_95: float | None = None
     cvar_95: float | None = None
@@ -99,3 +104,4 @@ class PredictResponse(BaseModel):
     stationarity: dict[str, Any] | None = None
     history_series: list[dict[str, Any]] | None = None
     forecast_band: dict[str, Any] | None = None
+    forecast_path: list[dict[str, Any]] | None = None

@@ -130,7 +130,9 @@ def feed(req: FeedBatchRequest) -> dict[str, object]:
 def train(req: TrainRequest) -> dict[str, object]:
     """Train or drift-check retrain model for a symbol."""
     try:
-        return get_service().train_symbol(req.symbol, horizon=req.horizon, force=req.force)
+        return get_service().train_symbol(
+            req.symbol, horizon=req.horizon, force=req.force, timeframe=req.timeframe
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -178,6 +180,7 @@ def backtest(req: BacktestRequest) -> dict[str, object]:
             train_window=req.train_window,
             step_size=req.step_size,
             cost_bps=req.cost_bps,
+            timeframe=req.timeframe,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
