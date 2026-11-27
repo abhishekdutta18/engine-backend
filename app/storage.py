@@ -190,6 +190,10 @@ class StorageManager:
                     "UPDATE model_artifacts SET is_active = 0 WHERE symbol = ? AND horizon = ?",
                     (symbol, horizon),
                 )
+                conn.execute(
+                    "DELETE FROM forecast_cache WHERE symbol = ? AND horizon = ?",
+                    (symbol, horizon),
+                )
             cur = conn.execute(
                 """
                 INSERT INTO model_artifacts(symbol, horizon, model_blob, metrics_json, is_active, created_at)
@@ -233,6 +237,10 @@ class StorageManager:
                 (symbol, horizon),
             )
             conn.execute("UPDATE model_artifacts SET is_active = 1 WHERE id = ?", (target_id,))
+            conn.execute(
+                "DELETE FROM forecast_cache WHERE symbol = ? AND horizon = ?",
+                (symbol, horizon),
+            )
             return {
                 "status": "rolled_back",
                 "active_model_id": target_id,
