@@ -104,6 +104,12 @@ def instruments(q: str = "", exchange: str = "ALL", limit: int = 30) -> dict[str
     return get_catalog().search(query=q, exchange=exchange, limit=safe_limit)
 
 
+@app.get("/adaptive-status")
+def adaptive_status(symbol: str, horizon: int = 1, timeframe: str = "1d") -> dict[str, object]:
+    """Return Adaptive Alpha auto-correction state for a symbol."""
+    return get_service().reconcile_adaptive_alpha(symbol=symbol, horizon=horizon, timeframe=timeframe)
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     """Detailed runtime capability status."""

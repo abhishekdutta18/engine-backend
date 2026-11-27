@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from app.data.features import build_stationary_features
+from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
 from app.models.ensemble import combine_forecasts
 from app.models.timesfm_forecaster import TimesFMForecaster, TimesFMResult
@@ -66,3 +67,14 @@ def test_timesfm_forecaster_quantiles_with_mock_backend() -> None:
     assert np.isclose(res.q10, -0.020)
     assert np.isclose(res.q90, 0.028)
     assert res.variance > 0
+
+
+def test_adaptive_alpha_auto_corrector_reconciles_and_calibrates() -> None:
+    df = make_synthetic_ohlcv(n=60, seed=7)
+    ac = AutoCorrector(ema_alpha=0.5, shock_z=2.0)
+    pending = [{"id": 1, "as_of_ts": df.iloc[10]["ts"], "raw_mean": 0.0, "raw_var": 0.0001}]
+    new_state, rec_ids = ac.reconcile_and_update(AdaptiveState(), pending, df, horizon=1)
+    assert rec_ids == [1]
+    assert new_state.n_reconciled == 1
+    adj_m, adj_v = ac.apply(0.001, 0.0001, new_state)
+    assert np.isfinite(adj_m) and adj_v > 0

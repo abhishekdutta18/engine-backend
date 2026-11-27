@@ -356,6 +356,9 @@
             <option value="NSE_EQ|INE009A01021">Infosys (NSE_EQ|INE009A01021)</option>
             <option value="NSE_EQ|INE090A01021">ICICI Bank (NSE_EQ|INE090A01021)</option>
             <option value="NSE_INDEX|Nifty 50">Nifty 50 (NSE_INDEX|Nifty 50)</option>
+            <option value="BTC-USD">Bitcoin 24/7 Live (BTC-USD)</option>
+            <option value="ETH-USD">Ethereum 24/7 Live (ETH-USD)</option>
+            <option value="USDINR=X">USD/INR FX (USDINR=X)</option>
             <option value="custom">Custom Symbol...</option>
           </select>
         </div>
@@ -733,11 +736,13 @@
         status.classList.add("hidden");
         results.classList.remove("hidden");
 
+        const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [
           ["Expected Return (μ)", pct(d.mean), d.mean >= 0 ? "up" : "down"],
           ["Volatility (σ)", pct(d.std_dev), ""],
           ["VaR 95%", pct(d.var_95), "down"],
           ["CVaR 95%", pct(d.cvar_95), "down"],
+          ["AA Bias / Scale", `${((aa.bias || 0) * 100).toFixed(2)}% / ${(aa.var_scale || 1).toFixed(2)}x`, ""],
           ["Stationary", d.stationarity?.is_stationary ? "YES" : "NO", ""],
         ];
         document.getElementById("predKpis").innerHTML = kpis

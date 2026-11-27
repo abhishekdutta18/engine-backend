@@ -87,6 +87,30 @@ class StorageManager:
                     triggered_retrain INTEGER NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS prediction_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    horizon INTEGER NOT NULL,
+                    as_of_ts TEXT NOT NULL,
+                    raw_mean REAL NOT NULL,
+                    raw_var REAL NOT NULL,
+                    reconciled INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pred_log_sym
+                    ON prediction_log(symbol, horizon, reconciled);
+
+                CREATE TABLE IF NOT EXISTS adaptive_state (
+                    symbol TEXT NOT NULL,
+                    horizon INTEGER NOT NULL,
+                    bias REAL NOT NULL DEFAULT 0.0,
+                    var_scale REAL NOT NULL DEFAULT 1.0,
+                    n_reconciled INTEGER NOT NULL DEFAULT 0,
+                    last_error REAL NOT NULL DEFAULT 0.0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (symbol, horizon)
+                );
                 """
             )
 
@@ -285,4 +309,72 @@ class StorageManager:
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (symbol, float(psi), float(ks_pvalue), int(triggered_retrain), now),
+            )
+
+    def log_prediction(self, symbol: str, horizon: int, as_of_ts: str, raw_mean: float, raw_var: float) -> None:
+        """Record an un-reconciled prediction for future Adaptive Alpha auto-correction."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM prediction_log WHERE symbol = ? AND horizon = ? AND as_of_ts = ?",
+                (symbol, horizon, as_of_ts),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO prediction_log(symbol, horizon, as_of_ts, raw_mean, raw_var, reconciled, created_at)
+                    VALUES (?, ?, ?, ?, ?, 0, ?)
+                    """,
+                    (symbol, horizon, as_of_ts, float(raw_mean), float(raw_var), now),
+                )
+
+    def load_pending_predictions(self, symbol: str, horizon: int) -> list[dict[str, Any]]:
+        """Load un-reconciled predictions for (symbol, horizon)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, as_of_ts, raw_mean, raw_var FROM prediction_log
+                WHERE symbol = ? AND horizon = ? AND reconciled = 0
+                ORDER BY as_of_ts ASC
+                """,
+                (symbol, horizon),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_predictions_reconciled(self, pred_ids: list[int]) -> None:
+        """Mark reconciled prediction_log rows."""
+        if not pred_ids:
+            return
+        with self._connect() as conn:
+            conn.executemany("UPDATE prediction_log SET reconciled = 1 WHERE id = ?", [(i,) for i in pred_ids])
+
+    def load_adaptive_state(self, symbol: str, horizon: int) -> dict[str, Any]:
+        """Load Adaptive Alpha state for (symbol, horizon)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT bias, var_scale, n_reconciled, last_error FROM adaptive_state WHERE symbol = ? AND horizon = ?",
+                (symbol, horizon),
+            ).fetchone()
+        if not row:
+            return {"bias": 0.0, "var_scale": 1.0, "n_reconciled": 0, "last_error": 0.0}
+        return dict(row)
+
+    def save_adaptive_state(
+        self, symbol: str, horizon: int, bias: float, var_scale: float, n_reconciled: int, last_error: float
+    ) -> None:
+        """Persist updated Adaptive Alpha state."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO adaptive_state(symbol, horizon, bias, var_scale, n_reconciled, last_error, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, horizon) DO UPDATE SET
+                    bias=excluded.bias,
+                    var_scale=excluded.var_scale,
+                    n_reconciled=excluded.n_reconciled,
+                    last_error=excluded.last_error,
+                    updated_at=excluded.updated_at
+                """,
+                (symbol, horizon, float(bias), float(var_scale), int(n_reconciled), float(last_error), now),
             )

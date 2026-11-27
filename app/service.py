@@ -11,6 +11,7 @@ from app.backtest.walk_forward import run_walk_forward_backtest
 from app.config import Settings, load_settings
 from app.data.features import build_stationary_features, detect_corporate_action_jumps
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
+from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
 from app.models.ensemble import combine_forecasts
 from app.models.stationarity import check_stationarity, detect_drift
@@ -28,6 +29,7 @@ class EngineService:
         self.settings = settings or load_settings()
         self.storage = StorageManager(self.settings.db_path)
         self.feed_router = MarketFeedRouter(upstox_token=self.settings.upstox_access_token)
+        self.auto_corrector = AutoCorrector()
         self.timesfm = TimesFMForecaster(
             enabled=self.settings.enable_timesfm,
             model_id=self.settings.timesfm_model_id,
@@ -69,6 +71,7 @@ class EngineService:
         auto_trained: dict[str, Any] = {}
         for sym in ingested:
             store_sym = self._storage_symbol(sym, req.timeframe)
+            self.reconcile_adaptive_alpha(sym, horizon=self.settings.default_horizon_days, timeframe=req.timeframe)
             pending = self.storage.pending_buffer_count(store_sym)
             if pending >= self.settings.buffer_train_threshold:
                 try:
@@ -83,6 +86,45 @@ class EngineService:
             "sources": sources,
             "timeframe": req.timeframe,
             "auto_trained": auto_trained,
+        }
+
+    def reconcile_adaptive_alpha(self, symbol: str, horizon: int = 1, timeframe: str = "1d") -> dict[str, Any]:
+        """Reconcile pending predictions with newly arrived bars and update Adaptive Alpha state."""
+        store_sym = self._storage_symbol(symbol, timeframe)
+        df = self.storage.load_bars(store_sym)
+        pending = self.storage.load_pending_predictions(store_sym, horizon)
+        raw_state = self.storage.load_adaptive_state(store_sym, horizon)
+        state = AdaptiveState(
+            bias=raw_state["bias"],
+            var_scale=raw_state["var_scale"],
+            n_reconciled=raw_state["n_reconciled"],
+            last_error=raw_state["last_error"],
+        )
+        new_state, reconciled_ids = self.auto_corrector.reconcile_and_update(state, pending, df, horizon)
+        if reconciled_ids:
+            self.storage.mark_predictions_reconciled(reconciled_ids)
+            self.storage.save_adaptive_state(
+                store_sym,
+                horizon,
+                new_state.bias,
+                new_state.var_scale,
+                new_state.n_reconciled,
+                new_state.last_error,
+            )
+            if new_state.needs_retrain:
+                try:
+                    self.train_symbol(symbol, horizon=horizon, force=False, timeframe=timeframe)
+                except ValueError:
+                    pass
+        return {
+            "symbol": symbol,
+            "horizon": horizon,
+            "timeframe": timeframe,
+            "bias": new_state.bias,
+            "var_scale": new_state.var_scale,
+            "n_reconciled": new_state.n_reconciled,
+            "last_error": new_state.last_error,
+            "reconciled_now": len(reconciled_ids),
         }
 
     def _ensure_bars(self, symbol: str, min_rows: int = 80, timeframe: str = "1d") -> pd.DataFrame:
@@ -191,23 +233,36 @@ class EngineService:
 
         vol_est = estimate_conditional_volatility(returns, expected_mean=bayes_pred.mean, horizon=req.horizon)
         ensemble = combine_forecasts(bayes_pred, vol_est, tfm_res)
-        vol_tail = estimate_conditional_volatility(returns, expected_mean=ensemble.mean, horizon=req.horizon)
+
+        # Reconcile any newly realized predictions and apply Adaptive Alpha auto-correction
+        aa_info = self.reconcile_adaptive_alpha(req.symbol, horizon=req.horizon, timeframe=req.timeframe)
+        aa_state = AdaptiveState(
+            bias=aa_info["bias"],
+            var_scale=aa_info["var_scale"],
+            n_reconciled=aa_info["n_reconciled"],
+            last_error=aa_info["last_error"],
+        )
+        self.storage.log_prediction(store_sym, req.horizon, latest_ts, ensemble.mean, ensemble.variance)
+        adj_mean, adj_var = self.auto_corrector.apply(ensemble.mean, ensemble.variance, aa_state)
+        ensemble.components["adaptive_alpha"] = aa_info
+
+        vol_tail = estimate_conditional_volatility(returns, expected_mean=adj_mean, horizon=req.horizon)
         stat_info = check_stationarity(returns)
         corp_jumps = detect_corporate_action_jumps(df)
         if corp_jumps:
             stat_info["corporate_action_jumps"] = corp_jumps[-5:]
 
         last_close = float(df["close"].iloc[-1])
-        std_h = float(np.sqrt(ensemble.variance))
+        std_h = float(np.sqrt(adj_var))
         hist_tail = [
             {"ts": str(r["ts"]), "close": float(r["close"])}
             for _, r in df.tail(60).iterrows()
         ]
         forecast_band = {
             "last_close": last_close,
-            "projected_mean": float(last_close * np.exp(ensemble.mean)),
-            "upper_95": float(last_close * np.exp(ensemble.mean + 1.96 * std_h)),
-            "lower_95": float(last_close * np.exp(ensemble.mean - 1.96 * std_h)),
+            "projected_mean": float(last_close * np.exp(adj_mean)),
+            "upper_95": float(last_close * np.exp(adj_mean + 1.96 * std_h)),
+            "lower_95": float(last_close * np.exp(adj_mean - 1.96 * std_h)),
         }
 
         # Multi-step time-band trajectory (step k=1..horizon with sqrt(k) uncertainty scaling)
@@ -215,7 +270,7 @@ class EngineService:
         forecast_path = []
         for k in range(1, h_steps + 1):
             frac = k / h_steps
-            mu_k = ensemble.mean * frac
+            mu_k = adj_mean * frac
             std_k = std_h * np.sqrt(frac)
             forecast_path.append(
                 {
@@ -228,8 +283,8 @@ class EngineService:
             )
 
         result = {
-            "mean": ensemble.mean,
-            "variance": ensemble.variance,
+            "mean": adj_mean,
+            "variance": adj_var,
             "symbol": req.symbol,
             "horizon": req.horizon,
             "timeframe": req.timeframe,
