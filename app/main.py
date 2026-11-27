@@ -6,10 +6,12 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from pathlib import Path
 from typing import AsyncIterator, Union
 
 import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 
 from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
 from app.schemas import (
@@ -85,6 +87,13 @@ app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.1.0", lifes
 def home() -> dict[str, str]:
     """Root health endpoint."""
     return {"message": "working"}
+
+
+@app.get("/ui", response_class=HTMLResponse)
+def ui() -> HTMLResponse:
+    """Serve the interactive quantitative analysis web UI."""
+    html_path = Path(__file__).resolve().parent / "static" / "index.html"
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 
 @app.get("/health")
