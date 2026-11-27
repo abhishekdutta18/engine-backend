@@ -155,7 +155,7 @@ class EngineService:
         use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
         if req.include_attributions and not use_tfm:
             cached = self.storage.get_forecast_cache(req.symbol, req.horizon, latest_ts)
-            if cached is not None:
+            if cached is not None and "history_series" in cached:
                 return cached
 
         loaded = self.storage.load_latest_model(req.symbol, req.horizon)
@@ -179,17 +179,32 @@ class EngineService:
         if corp_jumps:
             stat_info["corporate_action_jumps"] = corp_jumps[-5:]
 
+        last_close = float(df["close"].iloc[-1])
+        std_h = float(np.sqrt(ensemble.variance))
+        hist_tail = [
+            {"ts": str(r["ts"]), "close": float(r["close"])}
+            for _, r in df.tail(60).iterrows()
+        ]
+        forecast_band = {
+            "last_close": last_close,
+            "projected_mean": float(last_close * np.exp(ensemble.mean)),
+            "upper_95": float(last_close * np.exp(ensemble.mean + 1.96 * std_h)),
+            "lower_95": float(last_close * np.exp(ensemble.mean - 1.96 * std_h)),
+        }
+
         result = {
             "mean": ensemble.mean,
             "variance": ensemble.variance,
             "symbol": req.symbol,
             "horizon": req.horizon,
-            "std_dev": float(np.sqrt(ensemble.variance)),
+            "std_dev": std_h,
             "var_95": vol_tail.var_95,
             "cvar_95": vol_tail.cvar_95,
             "components": ensemble.components,
             "attributions": bayes_pred.attributions if req.include_attributions else None,
             "stationarity": stat_info,
+            "history_series": hist_tail,
+            "forecast_band": forecast_band,
         }
         if req.include_attributions:
             self.storage.set_forecast_cache(req.symbol, req.horizon, latest_ts, result)

@@ -30,6 +30,7 @@ def run_walk_forward_backtest(
     preds: list[float] = []
     actuals: list[float] = []
     net_returns: list[float] = []
+    eval_dates: list[str] = []
     prev_pos = 0.0
     cost_rate = cost_bps / 10000.0
 
@@ -55,6 +56,7 @@ def run_walk_forward_backtest(
         preds.append(pred.mean)
         actuals.append(actual)
         net_returns.append(net_ret)
+        eval_dates.append(str(valid_df.iloc[idx]["ts"]))
 
     if not preds:
         raise ValueError("Walk-forward loop produced zero evaluation steps")
@@ -73,11 +75,17 @@ def run_walk_forward_backtest(
     equity = np.exp(np.cumsum(nets_arr))
     cum_ret = float(equity[-1] - 1.0)
     running_max = np.maximum.accumulate(np.insert(equity, 0, 1.0))[1:]
-    max_dd = float(np.min(equity / running_max - 1.0))
+    dd_series = equity / running_max - 1.0
+    max_dd = float(np.min(dd_series))
 
     periods_per_year = 252.0 / max(step_size, horizon)
     std_net = float(np.std(nets_arr, ddof=1)) if len(nets_arr) > 1 else 0.0
     ann_sharpe = float((np.mean(nets_arr) / std_net) * np.sqrt(periods_per_year)) if std_net > 1e-12 else 0.0
+
+    equity_curve = [
+        {"ts": ts, "equity": float(eq), "drawdown": float(dd)}
+        for ts, eq, dd in zip(eval_dates, equity, dd_series)
+    ]
 
     return {
         "n_steps": int(len(preds)),
@@ -90,4 +98,5 @@ def run_walk_forward_backtest(
         "annualized_sharpe": ann_sharpe,
         "max_drawdown": max_dd,
         "cost_bps": float(cost_bps),
+        "equity_curve": equity_curve,
     }

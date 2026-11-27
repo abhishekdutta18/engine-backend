@@ -97,3 +97,5 @@ class PredictResponse(BaseModel):
     components: dict[str, Any] | None = None
     attributions: dict[str, float] | None = None
     stationarity: dict[str, Any] | None = None
+    history_series: list[dict[str, Any]] | None = None
+    forecast_band: dict[str, Any] | None = None

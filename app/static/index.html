@@ -244,6 +244,28 @@
       color: var(--down);
     }
     .hidden { display: none; }
+    .chart-wrap {
+      margin-top: 16px;
+      padding: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .chart-title {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin: 0 0 8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    svg.chart-svg {
+      width: 100%;
+      height: 220px;
+      display: block;
+    }
     pre {
       margin: 12px 0 0;
       padding: 12px;
@@ -313,6 +335,13 @@
       <div id="predStatus" class="status-banner hidden"></div>
       <div id="predResults" class="hidden">
         <div class="kpi-grid" id="predKpis"></div>
+        <div class="chart-wrap">
+          <div class="chart-title">
+            <span>Price History (60d) &amp; 95% Forecast Cone</span>
+            <span id="predChartMeta" style="font-family:var(--mono);"></span>
+          </div>
+          <svg id="predChart" class="chart-svg" viewBox="0 0 720 220" preserveAspectRatio="none"></svg>
+        </div>
         <h3 style="margin:18px 0 6px; font-size:0.95rem;">Feature Attributions</h3>
         <div class="bar-list" id="predBars"></div>
         <details style="margin-top:14px;">
@@ -350,7 +379,16 @@
         </div>
       </form>
       <div id="btStatus" class="status-banner hidden"></div>
-      <div id="btResults" class="kpi-grid hidden"></div>
+      <div id="btResultsWrap" class="hidden">
+        <div id="btResults" class="kpi-grid"></div>
+        <div class="chart-wrap">
+          <div class="chart-title">
+            <span>Walk-Forward Equity Curve (Base = 1.00)</span>
+            <span id="btChartMeta" style="font-family:var(--mono);"></span>
+          </div>
+          <svg id="btChart" class="chart-svg" viewBox="0 0 720 220" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
     </section>
 
     <!-- OPTIMIZE TAB -->
@@ -435,6 +473,61 @@
 
     const pct = (v) => `${(v * 100).toFixed(3)}%`;
 
+    function renderLineChart(svgEl, points, options = {}) {
+      if (!points || points.length < 2) {
+        svgEl.innerHTML = "";
+        return;
+      }
+      const W = 720, H = 220, padL = 54, padR = 16, padT = 14, padB = 26;
+      const vals = points.map((p) => p.y);
+      if (options.band) {
+        vals.push(options.band.upper, options.band.lower, options.band.mean);
+      }
+      if (options.baseline !== undefined) vals.push(options.baseline);
+      const minY = Math.min(...vals);
+      const maxY = Math.max(...vals);
+      const spanY = Math.max(maxY - minY, 1e-9);
+      const totalPts = options.band ? points.length + 1 : points.length;
+
+      const xAt = (i) => padL + (i / Math.max(totalPts - 1, 1)) * (W - padL - padR);
+      const yAt = (v) => H - padB - ((v - minY) / spanY) * (H - padT - padB);
+
+      const linePath = points
+        .map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.y).toFixed(1)}`)
+        .join(" ");
+
+      let extra = "";
+      if (options.baseline !== undefined) {
+        const by = yAt(options.baseline).toFixed(1);
+        extra += `<line x1="${padL}" y1="${by}" x2="${W - padR}" y2="${by}" stroke="#a8a59b" stroke-dasharray="4 4" stroke-width="1"/>`;
+      }
+      if (options.band) {
+        const lastIdx = points.length - 1;
+        const nextIdx = points.length;
+        const lx = xAt(lastIdx).toFixed(1), ly = yAt(points[lastIdx].y).toFixed(1);
+        const nx = xAt(nextIdx).toFixed(1);
+        const uy = yAt(options.band.upper).toFixed(1);
+        const lwy = yAt(options.band.lower).toFixed(1);
+        const my = yAt(options.band.mean).toFixed(1);
+        extra += `<polygon points="${lx},${ly} ${nx},${uy} ${nx},${lwy}" fill="rgba(19,78,74,0.18)"/>`;
+        extra += `<line x1="${lx}" y1="${ly}" x2="${nx}" y2="${my}" stroke="#134e4a" stroke-width="2" stroke-dasharray="4 3"/>`;
+        extra += `<circle cx="${nx}" cy="${my}" r="3.5" fill="#134e4a"/>`;
+      }
+
+      const firstTs = points[0].ts;
+      const lastTs = points[points.length - 1].ts;
+      svgEl.innerHTML = `
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
+        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${maxY.toFixed(2)}</text>
+        <text x="${padL - 6}" y="${H - padB}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${minY.toFixed(2)}</text>
+        <text x="${padL}" y="${H - 8}" font-size="10" fill="#52514c" font-family="monospace">${firstTs}</text>
+        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${lastTs}</text>
+        ${extra}
+        <path d="${linePath}" fill="none" stroke="${options.color || "#134e4a"}" stroke-width="2"/>
+      `;
+    }
+
     async function checkHealth() {
       const dot = document.getElementById("healthDot");
       const txt = document.getElementById("healthText");
@@ -505,6 +598,15 @@
           .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
 
+        const histPts = (d.history_series || []).map((p) => ({ ts: p.ts, y: p.close }));
+        const fb = d.forecast_band;
+        renderLineChart(document.getElementById("predChart"), histPts, {
+          band: fb ? { mean: fb.projected_mean, upper: fb.upper_95, lower: fb.lower_95 } : null,
+        });
+        document.getElementById("predChartMeta").textContent = fb
+          ? `Last: ${fb.last_close.toFixed(2)} → Proj: ${fb.projected_mean.toFixed(2)} [${fb.lower_95.toFixed(2)}, ${fb.upper_95.toFixed(2)}]`
+          : "";
+
         const attrs = Object.entries(d.attributions || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
         const maxAbs = Math.max(...attrs.map(([, v]) => Math.abs(v)), 1e-9);
         document.getElementById("predBars").innerHTML = attrs.length
@@ -534,6 +636,7 @@
       e.preventDefault();
       const btn = document.getElementById("btBtn");
       const status = document.getElementById("btStatus");
+      const wrapEl = document.getElementById("btResultsWrap");
       const resEl = document.getElementById("btResults");
       btn.disabled = true;
       setStatus(status, "Running causal walk-forward backtest...");
@@ -552,7 +655,7 @@
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
-        resEl.classList.remove("hidden");
+        wrapEl.classList.remove("hidden");
         const kpis = [
           ["Eval Steps", d.n_steps, ""],
           ["RankIC", d.rank_ic.toFixed(4), d.rank_ic >= 0 ? "up" : "down"],
@@ -564,8 +667,14 @@
         resEl.innerHTML = kpis
           .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
+
+        const eqPts = (d.equity_curve || []).map((p) => ({ ts: p.ts, y: p.equity }));
+        renderLineChart(document.getElementById("btChart"), eqPts, { baseline: 1.0, color: "#134e4a" });
+        document.getElementById("btChartMeta").textContent = eqPts.length
+          ? `Final Equity: ${eqPts[eqPts.length - 1].y.toFixed(4)}x`
+          : "";
       } catch (err) {
-        resEl.classList.add("hidden");
+        wrapEl.classList.add("hidden");
         setStatus(status, err.message, true);
       } finally {
         btn.disabled = false;
