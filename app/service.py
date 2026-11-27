@@ -14,6 +14,7 @@ from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
 from app.models.ensemble import combine_forecasts
+from app.models.options import analyze_option_chain
 from app.models.stationarity import check_stationarity, detect_drift
 from app.models.timesfm_forecaster import TimesFMForecaster
 from app.models.volatility import estimate_conditional_volatility
@@ -412,3 +413,15 @@ class EngineService:
             "source": "Upstox V3 / yfinance via BlogsPro Quant Engine",
             "data": rows,
         }
+
+    def get_option_chain(self, underlying: str, expiry: str | None = None, window_strikes: int = 10) -> dict[str, Any]:
+        """Fetch and analyze live Upstox option chain (PCR, Max Pain, ATM Straddle, Greeks)."""
+        expiries = self.feed_router.upstox.fetch_option_expiries(underlying)
+        if not expiries:
+            raise ValueError(f"No option contracts found for {underlying}")
+        target_expiry = expiry if expiry in expiries else expiries[0]
+        raw_chain = self.feed_router.upstox.fetch_option_chain(underlying, target_expiry)
+        analytics = analyze_option_chain(raw_chain, window_strikes=window_strikes)
+        analytics["underlying"] = underlying
+        analytics["available_expiries"] = expiries[:10]
+        return analytics

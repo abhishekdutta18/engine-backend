@@ -80,6 +80,28 @@ class UpstoxFeedClient:
         resp.raise_for_status()
         return resp.json().get("data", {})
 
+    def fetch_option_expiries(self, instrument_key: str) -> list[str]:
+        """Fetch sorted option expiry dates for an underlying from Upstox v2/option/contract."""
+        url = "https://api.upstox.com/v2/option/contract"
+        resp = requests.get(
+            url, headers=self._headers(require_auth=True), params={"instrument_key": instrument_key}, timeout=self.timeout
+        )
+        resp.raise_for_status()
+        contracts = resp.json().get("data", [])
+        return sorted({str(c["expiry"]) for c in contracts if c.get("expiry")})
+
+    def fetch_option_chain(self, instrument_key: str, expiry_date: str) -> list[dict[str, Any]]:
+        """Fetch live option chain (LTP, OI, IV, Greeks) for an underlying and expiry."""
+        url = "https://api.upstox.com/v2/option/chain"
+        resp = requests.get(
+            url,
+            headers=self._headers(require_auth=True),
+            params={"instrument_key": instrument_key, "expiry_date": expiry_date},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return resp.json().get("data", [])
+
     def authorize_websocket(self) -> str:
         """Obtain an authorized WebSocket V3 feed URL from Upstox."""
         url = f"{UPSTOX_V3_BASE}/feed/market-data-feed/authorize"

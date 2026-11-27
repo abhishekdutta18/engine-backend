@@ -45,8 +45,10 @@ class InstrumentCatalog:
         for row in data:
             seg = str(row.get("segment") or "")
             itype = str(row.get("instrument_type") or "")
-            # Keep equities, ETFs, and indices; skip expired F&O clutter unless needed
-            if seg not in ("NSE_EQ", "BSE_EQ", "NSE_INDEX", "BSE_INDEX") and itype not in ("EQ", "INDEX", "ETF"):
+            # Keep equities, ETFs, indices, and Futures (FUT)
+            if seg not in ("NSE_EQ", "BSE_EQ", "NSE_INDEX", "BSE_INDEX", "NSE_FO", "BSE_FO"):
+                continue
+            if seg in ("NSE_FO", "BSE_FO") and itype not in ("FUT",):
                 continue
             key = str(row.get("instrument_key") or "")
             sym = str(row.get("trading_symbol") or "")
@@ -99,7 +101,12 @@ class InstrumentCatalog:
         q = query.strip().upper()
         ex = exchange.strip().upper()
 
-        filtered = items if ex in ("", "ALL") else [i for i in items if i["exchange"] == ex]
+        if ex in ("", "ALL"):
+            filtered = [i for i in items if i["segment"] not in ("NSE_FO", "BSE_FO")]
+        elif ex == "FO":
+            filtered = [i for i in items if i["segment"] in ("NSE_FO", "BSE_FO")]
+        else:
+            filtered = [i for i in items if i["exchange"] == ex]
         if not q:
             # Prioritize indices and top equities when query is empty
             return {"total": len(filtered), "items": filtered[:limit]}

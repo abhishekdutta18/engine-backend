@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.data.instruments import InstrumentCatalog
 from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
+from app.models.options import black_scholes_greeks
 from app.schemas import (
     BacktestRequest,
     FeedBatchRequest,
@@ -125,6 +126,25 @@ def chart_spec(
         return get_service().build_chart_spec(symbol=symbol, timeframe=timeframe, horizon=horizon, kind=kind)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/fno/chain")
+def fno_chain(underlying: str = "NSE_INDEX|Nifty 50", expiry: str | None = None, window: int = 10) -> dict[str, object]:
+    """Fetch live Upstox F&O option chain with PCR, Max Pain, ATM Straddle, and Greeks."""
+    try:
+        return get_service().get_option_chain(underlying=underlying, expiry=expiry, window_strikes=window)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/fno/bs")
+def fno_black_scholes(
+    spot: float, strike: float, days: float = 7.0, iv: float = 0.15, rate: float = 0.065, option_type: str = "CE"
+) -> dict[str, float]:
+    """Compute Black-Scholes option price and analytical Greeks."""
+    return black_scholes_greeks(
+        spot=spot, strike=strike, t_years=days / 365.0, r=rate, sigma=iv, option_type=option_type
+    )
 
 
 @app.get("/health")

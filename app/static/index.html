@@ -331,6 +331,7 @@
         <option value="ALL">ALL (NSE+BSE)</option>
         <option value="NSE">NSE</option>
         <option value="BSE">BSE</option>
+        <option value="FO">F&amp;O (Futures)</option>
       </select>
       <input type="text" id="instSearch" placeholder="Search all NSE/BSE instruments (e.g. RELIANCE, TATAMOTORS, NIFTY, SBIN)..." autocomplete="off" />
       <span class="pill" id="instCountPill" style="font-size:0.75rem;">Loading catalog...</span>
@@ -341,6 +342,7 @@
       <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Predict</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="fno">F&amp;O Option Chain</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="ops">Feed &amp; Train</button>
     </div>
 
@@ -497,6 +499,41 @@
         <h3 style="margin:18px 0 6px; font-size:0.95rem;">Per-Asset Model Breakdown</h3>
         <div style="overflow-x:auto;">
           <table id="optTable" style="width:100%; border-collapse:collapse; font-size:0.82rem; font-family:var(--mono);"></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- F&O OPTION CHAIN TAB -->
+    <section id="tab-fno" class="card hidden">
+      <form id="fnoForm" class="form-grid">
+        <div>
+          <label for="fnoUnderlying">Underlying</label>
+          <select id="fnoUnderlying">
+            <option value="NSE_INDEX|Nifty 50">Nifty 50</option>
+            <option value="NSE_INDEX|Nifty Bank">Nifty Bank</option>
+            <option value="NSE_EQ|INE002A01018">Reliance</option>
+            <option value="NSE_EQ|INE467B01029">TCS</option>
+            <option value="NSE_EQ|INE040A01034">HDFC Bank</option>
+            <option value="NSE_EQ|INE009A01021">Infosys</option>
+            <option value="NSE_EQ|INE062A01020">SBI</option>
+          </select>
+        </div>
+        <div>
+          <label for="fnoExpiry">Expiry (Optional)</label>
+          <select id="fnoExpiry">
+            <option value="">Nearest Expiry</option>
+          </select>
+        </div>
+        <div>
+          <button type="submit" class="btn-primary" id="fnoBtn" style="width:100%;">Load Option Chain</button>
+        </div>
+      </form>
+      <div id="fnoStatus" class="status-banner hidden"></div>
+      <div id="fnoResults" class="hidden">
+        <div class="kpi-grid" id="fnoKpis"></div>
+        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Option Chain (±10 Strikes around ATM)</h3>
+        <div style="overflow-x:auto;">
+          <table id="fnoTable" style="width:100%; border-collapse:collapse; font-size:0.8rem; font-family:var(--mono);"></table>
         </div>
       </div>
     </section>
@@ -712,7 +749,7 @@
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
         const target = btn.dataset.tab;
-        ["predict", "backtest", "optimize", "ops"].forEach((t) => {
+        ["predict", "backtest", "optimize", "fno", "ops"].forEach((t) => {
           document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
         });
       });
@@ -986,6 +1023,71 @@
         "Rolling back model"
       )
     );
+
+    // F&O Option Chain
+    document.getElementById("fnoForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("fnoBtn");
+      const status = document.getElementById("fnoStatus");
+      const resEl = document.getElementById("fnoResults");
+      const expSel = document.getElementById("fnoExpiry");
+      btn.disabled = true;
+      setStatus(status, "Fetching live Upstox option chain & Greeks...");
+      try {
+        const und = document.getElementById("fnoUnderlying").value;
+        const exp = expSel.value;
+        const q = `underlying=${encodeURIComponent(und)}${exp ? `&expiry=${encodeURIComponent(exp)}` : ""}`;
+        const res = await fetch(apiUrl(`/fno/chain?${q}`));
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        status.classList.add("hidden");
+        resEl.classList.remove("hidden");
+
+        // Populate expiries dropdown
+        const exps = d.available_expiries || [];
+        if (exps.length) {
+          expSel.innerHTML = exps.map((x) => `<option value="${x}" ${x === d.expiry ? "selected" : ""}>${x}</option>`).join("");
+        }
+
+        const kpis = [
+          ["Spot", d.spot.toFixed(2), ""],
+          ["Expiry", d.expiry, ""],
+          ["PCR (OI)", d.pcr_oi.toFixed(3), d.pcr_oi >= 1 ? "up" : "down"],
+          ["Max Pain", d.max_pain.toFixed(0), ""],
+          ["ATM Straddle", `${d.atm_straddle.toFixed(2)} (${pct(d.atm_implied_move_pct)})`, ""],
+        ];
+        document.getElementById("fnoKpis").innerHTML = kpis
+          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+          .join("");
+
+        const rows = (d.strikes || []).map((r) => {
+          const isAtm = r.strike === d.atm_strike;
+          const bg = isAtm ? "background:var(--surface-muted); font-weight:700;" : "";
+          return `<tr style="border-bottom:1px solid var(--surface-muted); ${bg}">
+            <td style="padding:5px 6px;">${(r.ce_oi / 1000).toFixed(1)}k</td>
+            <td style="padding:5px 6px;">${r.ce_iv.toFixed(1)}%</td>
+            <td style="padding:5px 6px;">${r.ce_delta.toFixed(2)}</td>
+            <td style="padding:5px 6px; color:var(--up);">${r.ce_ltp.toFixed(2)}</td>
+            <td style="padding:5px 8px; text-align:center; border-left:1px solid var(--border); border-right:1px solid var(--border);">${r.strike.toFixed(0)}</td>
+            <td style="padding:5px 6px; color:var(--down);">${r.pe_ltp.toFixed(2)}</td>
+            <td style="padding:5px 6px;">${r.pe_delta.toFixed(2)}</td>
+            <td style="padding:5px 6px;">${r.pe_iv.toFixed(1)}%</td>
+            <td style="padding:5px 6px;">${(r.pe_oi / 1000).toFixed(1)}k</td>
+          </tr>`;
+        }).join("");
+        document.getElementById("fnoTable").innerHTML =
+          `<thead><tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--ink-muted);">
+            <th style="padding:6px;">CE OI</th><th style="padding:6px;">CE IV</th><th style="padding:6px;">CE Δ</th><th style="padding:6px;">CE LTP</th>
+            <th style="padding:6px; text-align:center;">Strike</th>
+            <th style="padding:6px;">PE LTP</th><th style="padding:6px;">PE Δ</th><th style="padding:6px;">PE IV</th><th style="padding:6px;">PE OI</th>
+          </tr></thead><tbody>${rows}</tbody>`;
+      } catch (err) {
+        resEl.classList.add("hidden");
+        setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
   </script>
 </body>
 </html>
