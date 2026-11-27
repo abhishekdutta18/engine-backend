@@ -90,6 +90,39 @@
       gap: 8px;
       margin-bottom: 18px;
     }
+    .search-bar {
+      position: relative;
+      display: grid;
+      grid-template-columns: 110px 1fr auto;
+      gap: 8px;
+      margin-bottom: 16px;
+      align-items: center;
+    }
+    .search-results {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      z-index: 20;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      max-height: 260px;
+      overflow-y: auto;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+    }
+    .search-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      cursor: pointer;
+      border-bottom: 1px solid var(--surface-muted);
+      font-size: 0.85rem;
+    }
+    .search-item:hover { background: var(--bg); }
+    .search-item small { color: var(--ink-muted); font-family: var(--mono); }
     .tab-btn {
       padding: 9px 14px;
       border: 1px solid var(--border);
@@ -293,6 +326,17 @@
         <input type="password" id="apiKeyInput" placeholder="Optional X-API-Key" aria-label="X-API-Key" style="width: 180px;" />
       </div>
     </header>
+
+    <div class="search-bar">
+      <select id="instExchange" aria-label="Exchange filter">
+        <option value="ALL">ALL (NSE+BSE)</option>
+        <option value="NSE">NSE</option>
+        <option value="BSE">BSE</option>
+      </select>
+      <input type="text" id="instSearch" placeholder="Search all NSE/BSE instruments (e.g. RELIANCE, TATAMOTORS, NIFTY, SBIN)..." autocomplete="off" />
+      <span class="pill" id="instCountPill" style="font-size:0.75rem;">Loading catalog...</span>
+      <div id="instDropdown" class="search-results hidden"></div>
+    </div>
 
     <div class="tabs" role="tablist">
       <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Predict</button>
@@ -543,6 +587,68 @@
       }
     }
     checkHealth();
+
+    // All-instrument catalog search
+    const instExchange = document.getElementById("instExchange");
+    const instSearch = document.getElementById("instSearch");
+    const instDropdown = document.getElementById("instDropdown");
+    const instCountPill = document.getElementById("instCountPill");
+    let searchTimer = null;
+
+    async function fetchInstruments(q = "") {
+      try {
+        const res = await fetch(
+          apiUrl(`/instruments?q=${encodeURIComponent(q)}&exchange=${encodeURIComponent(instExchange.value)}&limit=25`)
+        );
+        if (!res.ok) return;
+        const d = await res.json();
+        instCountPill.textContent = `${d.total.toLocaleString()} instruments`;
+        if (!q.trim()) {
+          instDropdown.classList.add("hidden");
+          return;
+        }
+        if (!d.items || !d.items.length) {
+          instDropdown.innerHTML = `<div class="search-item"><span>No matching instruments</span></div>`;
+          instDropdown.classList.remove("hidden");
+          return;
+        }
+        instDropdown.innerHTML = d.items
+          .map(
+            (it) => `<div class="search-item" data-key="${it.instrument_key}" data-sym="${it.trading_symbol}">
+              <span><strong>${it.trading_symbol}</strong> · ${it.name}</span>
+              <small>${it.segment} · ${it.instrument_key}</small>
+            </div>`
+          )
+          .join("");
+        instDropdown.classList.remove("hidden");
+      } catch {}
+    }
+    fetchInstruments("");
+
+    instSearch.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => fetchInstruments(instSearch.value), 180);
+    });
+    instExchange.addEventListener("change", () => fetchInstruments(instSearch.value));
+
+    instDropdown.addEventListener("click", (e) => {
+      const row = e.target.closest(".search-item[data-key]");
+      if (!row) return;
+      const key = row.dataset.key;
+      const sym = row.dataset.sym;
+      document.getElementById("predSymbol").value = key;
+      document.getElementById("btSymbol").value = key;
+      document.getElementById("opsSymbol").value = key;
+      const optBox = document.getElementById("optSymbols");
+      if (!optBox.value.includes(key)) {
+        optBox.value = optBox.value.trim() ? `${optBox.value.trim()}, ${key}` : key;
+      }
+      instSearch.value = `${sym} (${key})`;
+      instDropdown.classList.add("hidden");
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".search-bar")) instDropdown.classList.add("hidden");
+    });
 
     // Tabs
     document.querySelectorAll(".tab-btn").forEach((btn) => {

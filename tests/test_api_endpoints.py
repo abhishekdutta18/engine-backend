@@ -44,11 +44,14 @@ def _build_test_client(tmp_path: Path, api_key: str | None = None) -> TestClient
 def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     client = _build_test_client(tmp_path)
 
-    # 1. Legacy endpoints & UI preserved
+    # 1. Legacy endpoints, UI, & instruments search preserved
     assert client.get("/").json() == {"message": "working"}
     ui_resp = client.get("/ui")
     assert ui_resp.status_code == 200
     assert "BlogsPro Quantitative Stock Engine" in ui_resp.text
+    inst_resp = client.get("/instruments?q=RELIANCE")
+    assert inst_resp.status_code == 200
+    assert inst_resp.json()["total"] >= 1
     legacy = client.post("/predict", json={"x1": 1.0, "x2": 2.0, "x3": 3.0})
     assert legacy.status_code == 200
     assert legacy.json()["mean"] == 6.0

@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 
+from app.data.instruments import InstrumentCatalog
 from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
 from app.schemas import (
     BacktestRequest,
@@ -35,6 +36,13 @@ os.environ.setdefault("MKL_NUM_THREADS", "4")
 def get_service() -> EngineService:
     """Return singleton EngineService instance."""
     return EngineService()
+
+
+@lru_cache(maxsize=1)
+def get_catalog() -> InstrumentCatalog:
+    """Return singleton Upstox NSE/BSE instrument catalog."""
+    svc = get_service()
+    return InstrumentCatalog(cache_path=svc.settings.db_path.parent / "instruments_cache.json")
 
 
 def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
@@ -94,6 +102,13 @@ def ui() -> HTMLResponse:
     """Serve the interactive quantitative analysis web UI."""
     html_path = Path(__file__).resolve().parent / "static" / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/instruments")
+def instruments(q: str = "", exchange: str = "ALL", limit: int = 30) -> dict[str, object]:
+    """Search Upstox NSE/BSE equity and index instruments."""
+    safe_limit = max(1, min(limit, 100))
+    return get_catalog().search(query=q, exchange=exchange, limit=safe_limit)
 
 
 @app.get("/health")
