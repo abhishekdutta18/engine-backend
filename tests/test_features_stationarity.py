@@ -22,6 +22,7 @@ from tests.conftest import make_synthetic_ohlcv
 
 def test_build_stationary_features_is_strictly_causal(sample_ohlcv: pd.DataFrame) -> None:
     feat_orig = build_stationary_features(sample_ohlcv, horizon=2)
+    assert len(FEATURE_COLUMNS) == 27
     assert feat_orig["target_return"].iloc[-2:].isna().all()
     assert feat_orig[FEATURE_COLUMNS].notna().all().all()
 
