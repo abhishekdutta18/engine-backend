@@ -214,10 +214,12 @@ class EngineService:
 
         latest_ts = str(feat_df.iloc[-1]["ts"])
         use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
-        if req.include_attributions and not use_tfm:
+        if req.include_attributions:
             cached = self.storage.get_forecast_cache(store_sym, req.horizon, latest_ts)
             if cached is not None and "forecast_path" in cached:
-                return cached
+                cached_has_tfm = "timesfm" in (cached.get("components") or {})
+                if not use_tfm or cached_has_tfm:
+                    return cached
 
         loaded = self.storage.load_latest_model(store_sym, req.horizon)
         if loaded is None:
@@ -299,7 +301,7 @@ class EngineService:
             "forecast_band": forecast_band,
             "forecast_path": forecast_path,
         }
-        if req.include_attributions and not use_tfm:
+        if req.include_attributions:
             self.storage.set_forecast_cache(store_sym, req.horizon, latest_ts, result)
         return result
 

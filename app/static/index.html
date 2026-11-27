@@ -383,10 +383,6 @@
             <option value="5m">5 Min (5m)</option>
           </select>
         </div>
-        <div class="checkbox-row">
-          <input type="checkbox" id="predTimesfm" />
-          <label for="predTimesfm" style="margin:0; font-size:0.86rem; color:var(--ink);">Include TimesFM 2.5</label>
-        </div>
         <div>
           <button type="submit" class="btn-primary" id="predBtn" style="width:100%;">Run Prediction</button>
         </div>
@@ -483,10 +479,6 @@
         <div>
           <label for="optTo">Turnover Penalty</label>
           <input type="number" id="optTo" value="0.0" min="0.0" max="1.0" step="0.05" required />
-        </div>
-        <div class="checkbox-row">
-          <input type="checkbox" id="optTimesfm" />
-          <label for="optTimesfm" style="margin:0; font-size:0.86rem; color:var(--ink);">Include TimesFM 2.5</label>
         </div>
         <div>
           <button type="submit" class="btn-primary" id="optBtn" style="width:100%;">Optimize Weights</button>
@@ -811,7 +803,7 @@
             symbol: predSymbol.value.trim(),
             horizon: Number(document.getElementById("predHorizon").value),
             timeframe: document.getElementById("predTf").value,
-            use_timesfm: document.getElementById("predTimesfm").checked,
+            use_timesfm: true,
             include_attributions: true,
           }),
         });
@@ -954,7 +946,7 @@
             symbols,
             horizon: Number(document.getElementById("optHorizon").value),
             timeframe: document.getElementById("optTf").value,
-            use_timesfm: document.getElementById("optTimesfm").checked,
+            use_timesfm: true,
             risk_aversion: Number(document.getElementById("optGamma").value),
             max_weight: Number(document.getElementById("optMaxW").value),
             turnover_penalty: Number(document.getElementById("optTo").value),
