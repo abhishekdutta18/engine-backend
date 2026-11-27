@@ -4,374 +4,472 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BlogsPro Quantitative Stock Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #f6f5f1;
+      --paper: #f7f4ee;
       --surface: #ffffff;
-      --surface-muted: #eceae3;
-      --ink: #161614;
-      --ink-muted: #52514c;
-      --border: #d5d2c8;
-      --accent: #134e4a;
-      --accent-hover: #0f3d3a;
+      --surface-alt: #efece4;
+      --ink: #151412;
+      --ink-2: #4b4944;
+      --ink-3: #6e6b63;
+      --rule: #d9d4c7;
+      --rule-strong: #151412;
+      --accent: #0f4c45;
+      --accent-hover: #0a3833;
       --accent-ink: #ffffff;
-      --up: #166534;
-      --down: #991b1b;
-      --disabled-bg: #e2e0d8;
-      --disabled-ink: #575650;
-      --radius: 8px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --up: #14532d;
+      --up-bg: #ecfdf3;
+      --down: #881337;
+      --down-bg: #fff1f2;
+      --disabled-bg: #e4e0d5;
+      --disabled-ink: #5e5b53;
+      --serif: "Newsreader", Georgia, serif;
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
     }
+
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      font-family: var(--sans);
-      background: var(--bg);
+      padding: 0;
+      background: var(--paper);
       color: var(--ink);
-      line-height: 1.45;
+      font-family: var(--sans);
+      line-height: 1.5;
       overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
     }
-    .container {
-      max-width: 1120px;
+
+    .shell {
+      max-width: 1220px;
       margin: 0 auto;
-      padding: 20px 16px 48px;
+      padding: 20px 20px 56px;
     }
-    header {
+
+    /* Masthead */
+    .masthead {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding-bottom: 16px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 20px;
+      align-items: flex-end;
+      gap: 14px;
+      padding-bottom: 14px;
+      border-bottom: 2px solid var(--rule-strong);
     }
-    h1 {
+    .brand-title {
       margin: 0;
-      font-size: 1.35rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
+      font-family: var(--serif);
+      font-size: 1.85rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.05;
     }
-    .subtitle {
-      margin: 2px 0 0;
-      font-size: 0.85rem;
-      color: var(--ink-muted);
+    .brand-sub {
+      margin: 4px 0 0;
+      font-size: 0.82rem;
+      color: var(--ink-2);
+      letter-spacing: 0.01em;
     }
-    .header-controls {
+    .status-strip {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
     }
-    .pill {
+    .badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      font-family: var(--mono);
+      padding: 4px 10px;
+      border: 1px solid var(--rule);
       background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--ink-2);
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--ink-muted);
+      background: var(--ink-3);
     }
     .dot.ok { background: var(--up); }
     .dot.err { background: var(--down); }
-    .tabs {
+
+    /* Search + Quick Picks */
+    .discovery {
+      display: grid;
+      grid-template-columns: 150px 1fr auto;
+      gap: 8px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--rule);
+      position: relative;
+      align-items: center;
+    }
+    .quick-picks {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 18px;
-    }
-    .search-bar {
-      position: relative;
-      display: grid;
-      grid-template-columns: 110px 1fr auto;
-      gap: 8px;
-      margin-bottom: 16px;
       align-items: center;
+      gap: 6px;
+      padding: 10px 0 4px;
     }
-    .search-results {
-      position: absolute;
-      top: 100%;
-      left: 0;
-      right: 0;
-      z-index: 20;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      max-height: 260px;
-      overflow-y: auto;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+    .quick-label {
+      font-size: 0.74rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-3);
+      margin-right: 4px;
     }
-    .search-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding: 8px 12px;
-      cursor: pointer;
-      border-bottom: 1px solid var(--surface-muted);
-      font-size: 0.85rem;
-    }
-    .search-item:hover { background: var(--bg); }
-    .search-item small { color: var(--ink-muted); font-family: var(--mono); }
-    .tab-btn {
-      padding: 9px 14px;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
+    .chip {
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      border: 1px solid var(--rule);
       background: var(--surface);
       color: var(--ink);
-      font-size: 0.88rem;
-      font-weight: 600;
       cursor: pointer;
-      min-height: 40px;
+      transition: border-color 0.15s, background 0.15s;
     }
+    .chip:hover { border-color: var(--ink); background: var(--surface-alt); }
+    .chip.active { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+    /* Underline Tabs */
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      border-bottom: 1px solid var(--rule);
+      margin: 10px 0 20px;
+    }
+    .tab-btn {
+      padding: 10px 2px;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      font-family: var(--sans);
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--ink-3);
+      cursor: pointer;
+    }
+    .tab-btn:hover { color: var(--ink); }
     .tab-btn[aria-selected="true"] {
-      background: var(--accent);
-      color: var(--accent-ink);
-      border-color: var(--accent);
+      color: var(--ink);
+      border-bottom-color: var(--accent);
     }
-    .tab-btn:focus-visible, input:focus-visible, select:focus-visible, button:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    .card {
+
+    /* Form Controls */
+    .panel {
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border: 1px solid var(--rule);
       padding: 18px;
       margin-bottom: 16px;
     }
-    .form-grid {
+    .control-bar {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 12px;
       align-items: end;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--rule);
     }
     label {
       display: block;
-      font-size: 0.78rem;
+      font-size: 0.72rem;
       font-weight: 600;
-      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-3);
       margin-bottom: 5px;
     }
-    input[type="text"], input[type="number"], input[type="password"], select {
+    input[type="text"], input[type="number"], select {
       width: 100%;
-      min-height: 40px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 0.9rem;
-      font-family: inherit;
-      background: var(--surface);
+      min-height: 38px;
+      padding: 7px 10px;
+      border: 1px solid var(--rule);
+      background: var(--paper);
       color: var(--ink);
-    }
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-height: 40px;
+      font-family: var(--sans);
       font-size: 0.88rem;
-      font-weight: 500;
+    }
+    input:focus-visible, select:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     .btn-primary {
-      min-height: 40px;
-      padding: 9px 16px;
-      border: 1px solid var(--accent);
-      border-radius: 6px;
+      min-height: 38px;
+      padding: 8px 16px;
       background: var(--accent);
       color: var(--accent-ink);
-      font-size: 0.9rem;
+      border: 1px solid var(--accent);
+      font-family: var(--sans);
+      font-size: 0.86rem;
       font-weight: 600;
       cursor: pointer;
+      letter-spacing: 0.01em;
     }
     .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
     .btn-secondary {
-      min-height: 40px;
-      padding: 9px 14px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-muted);
+      min-height: 38px;
+      padding: 8px 14px;
+      background: var(--surface-alt);
       color: var(--ink);
-      font-size: 0.88rem;
+      border: 1px solid var(--rule);
+      font-family: var(--sans);
+      font-size: 0.85rem;
       font-weight: 600;
       cursor: pointer;
     }
     button:disabled {
       background: var(--disabled-bg) !important;
       color: var(--disabled-ink) !important;
-      border-color: var(--border) !important;
+      border-color: var(--rule) !important;
       cursor: not-allowed;
     }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-      gap: 12px;
-      margin-top: 14px;
+
+    /* Search Dropdown */
+    .search-results {
+      position: absolute;
+      top: calc(100% - 4px);
+      left: 0;
+      right: 0;
+      z-index: 30;
+      background: var(--surface);
+      border: 1px solid var(--rule-strong);
+      max-height: 280px;
+      overflow-y: auto;
+      box-shadow: 0 12px 28px rgba(21, 20, 18, 0.12);
     }
-    .kpi {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 12px;
+    .search-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 12px;
+      cursor: pointer;
+      border-bottom: 1px solid var(--surface-alt);
+      font-size: 0.85rem;
+    }
+    .search-item:hover { background: var(--paper); }
+    .search-item small { color: var(--ink-3); font-family: var(--mono); font-size: 0.75rem; }
+
+    /* KPI Strip */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      border: 1px solid var(--rule);
+      background: var(--paper);
+      margin-top: 16px;
+    }
+    .kpi-cell {
+      padding: 12px 14px;
+      border-right: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
     }
     .kpi-label {
-      font-size: 0.75rem;
-      color: var(--ink-muted);
+      font-size: 0.7rem;
+      font-weight: 600;
       text-transform: uppercase;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.05em;
+      color: var(--ink-3);
     }
     .kpi-val {
       margin-top: 4px;
-      font-size: 1.15rem;
-      font-weight: 700;
       font-family: var(--mono);
+      font-size: 1.12rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
     }
     .up { color: var(--up); }
     .down { color: var(--down); }
-    .bar-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: 12px;
-    }
-    .bar-row {
+
+    /* Charts Grid */
+    .charts-grid {
       display: grid;
-      grid-template-columns: 140px 1fr 90px;
-      align-items: center;
-      gap: 10px;
-      font-size: 0.84rem;
-      font-family: var(--mono);
-    }
-    .bar-track {
-      height: 10px;
-      background: var(--surface-muted);
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .bar-fill {
-      height: 100%;
-      background: var(--accent);
-      border-radius: 999px;
-    }
-    .bar-fill.neg { background: var(--down); }
-    .status-banner {
-      padding: 10px 12px;
-      border-radius: 6px;
-      font-size: 0.88rem;
-      margin-top: 12px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-    }
-    .status-banner.error {
-      border-color: #fca5a5;
-      background: #fef2f2;
-      color: var(--down);
-    }
-    .hidden { display: none; }
-    .chart-wrap {
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 16px;
       margin-top: 16px;
-      padding: 12px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
     }
-    .chart-title {
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: var(--ink-muted);
-      margin: 0 0 8px;
+    .chart-box {
+      border: 1px solid var(--rule);
+      background: var(--paper);
+      padding: 14px;
+    }
+    .chart-head {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
       flex-wrap: wrap;
       gap: 8px;
+      margin-bottom: 10px;
+    }
+    .chart-head h3 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.02rem;
+      font-weight: 600;
+    }
+    .chart-meta {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--ink-2);
     }
     svg.chart-svg {
       width: 100%;
-      height: 220px;
+      height: 230px;
       display: block;
     }
-    pre {
-      margin: 12px 0 0;
-      padding: 12px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
+    .bp-chart { margin: 0 !important; border-color: var(--rule) !important; background: var(--paper) !important; }
+
+    /* Factor Bars */
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 20px 0 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .section-head h3 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.05rem;
+      font-weight: 600;
+    }
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 155px 1fr 84px;
+      align-items: center;
+      gap: 10px;
       font-family: var(--mono);
       font-size: 0.8rem;
+    }
+    .bar-track {
+      height: 8px;
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .bar-fill.neg { background: var(--down); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin-top: 8px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-variant-numeric: tabular-nums;
+    }
+    th {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 2px solid var(--rule-strong);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-3);
+    }
+    td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--surface-alt);
+    }
+    tr.atm-row { background: var(--surface-alt); font-weight: 600; }
+
+    /* Status & Empty */
+    .banner {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-left: 3px solid var(--accent);
+      background: var(--paper);
+      font-size: 0.85rem;
+      color: var(--ink-2);
+    }
+    .banner.error {
+      border-left-color: var(--down);
+      background: var(--down-bg);
+      color: var(--down);
+    }
+    .hidden { display: none !important; }
+    pre {
+      margin: 10px 0 0;
+      padding: 12px;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      font-family: var(--mono);
+      font-size: 0.78rem;
       overflow-x: auto;
     }
-    @media (max-width: 600px) {
-      .bar-row { grid-template-columns: 110px 1fr 74px; font-size: 0.78rem; }
+
+    @media (max-width: 720px) {
+      .discovery { grid-template-columns: 1fr; }
+      .charts-grid { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: 115px 1fr 72px; font-size: 0.75rem; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
+  <div class="shell">
+    <header class="masthead">
       <div>
-        <h1>BlogsPro Quantitative Stock Engine</h1>
-        <p class="subtitle">BayesianRidge + GARCH(1,1) + TimesFM 2.5 LoRA + Ledoit-Wolf Optimizer</p>
+        <h1 class="brand-title">BlogsPro Quant Terminal</h1>
+        <p class="brand-sub">BayesianRidge · GARCH(1,1)-t · TimesFM 2.5 LoRA · Ledoit-Wolf · Upstox V3</p>
       </div>
-      <div class="header-controls">
-        <span class="pill" id="healthPill"><span class="dot" id="healthDot"></span><span id="healthText">Checking...</span></span>
+      <div class="status-strip">
+        <span class="badge"><span class="dot" id="healthDot"></span><span id="healthText">Connecting...</span></span>
+        <span class="badge" id="instCountPill">Loading catalog...</span>
       </div>
     </header>
 
-    <div class="search-bar">
+    <div class="discovery">
       <select id="instExchange" aria-label="Exchange filter">
-        <option value="ALL">ALL (NSE+BSE)</option>
-        <option value="NSE">NSE</option>
-        <option value="BSE">BSE</option>
-        <option value="FO">F&amp;O (Futures)</option>
+        <option value="ALL">NSE + BSE</option>
+        <option value="NSE">NSE Only</option>
+        <option value="BSE">BSE Only</option>
+        <option value="FO">F&amp;O Futures</option>
       </select>
-      <input type="text" id="instSearch" placeholder="Search all NSE/BSE instruments (e.g. RELIANCE, TATAMOTORS, NIFTY, SBIN)..." autocomplete="off" />
-      <span class="pill" id="instCountPill" style="font-size:0.75rem;">Loading catalog...</span>
+      <input type="text" id="instSearch" placeholder="Search 23,000+ NSE/BSE stocks, indices, or futures (e.g. RELIANCE, SBIN, NIFTY)..." autocomplete="off" />
+      <span class="badge" style="background:var(--paper);">TimesFM 2.5: ALWAYS ON</span>
       <div id="instDropdown" class="search-results hidden"></div>
     </div>
 
-    <div class="tabs" role="tablist">
-      <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Predict</button>
+    <div class="quick-picks" id="quickPicks">
+      <span class="quick-label">Quick Pick:</span>
+      <button type="button" class="chip active" data-sym="NSE_EQ|INE002A01018">RELIANCE</button>
+      <button type="button" class="chip" data-sym="NSE_EQ|INE467B01029">TCS</button>
+      <button type="button" class="chip" data-sym="NSE_EQ|INE040A01034">HDFCBANK</button>
+      <button type="button" class="chip" data-sym="NSE_EQ|INE009A01021">INFY</button>
+      <button type="button" class="chip" data-sym="NSE_EQ|INE062A01020">SBIN</button>
+      <button type="button" class="chip" data-sym="NSE_INDEX|Nifty 50">NIFTY 50</button>
+      <button type="button" class="chip" data-sym="BTC-USD">BTC-USD (24/7)</button>
+      <button type="button" class="chip" data-sym="ETH-USD">ETH-USD (24/7)</button>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Forecast &amp; OHLC</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="fno">F&amp;O Option Chain</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="ops">Feed &amp; Train</button>
-    </div>
+    </nav>
 
     <!-- PREDICT TAB -->
-    <section id="tab-predict" class="card">
-      <form id="predictForm" class="form-grid">
+    <section id="tab-predict" class="panel">
+      <form id="predictForm" class="control-bar">
         <div>
-          <label for="predPreset">Preset Instrument</label>
-          <select id="predPreset">
-            <option value="NSE_EQ|INE002A01018">Reliance (NSE_EQ|INE002A01018)</option>
-            <option value="NSE_EQ|INE467B01029">TCS (NSE_EQ|INE467B01029)</option>
-            <option value="NSE_EQ|INE040A01034">HDFC Bank (NSE_EQ|INE040A01034)</option>
-            <option value="NSE_EQ|INE009A01021">Infosys (NSE_EQ|INE009A01021)</option>
-            <option value="NSE_EQ|INE090A01021">ICICI Bank (NSE_EQ|INE090A01021)</option>
-            <option value="NSE_INDEX|Nifty 50">Nifty 50 (NSE_INDEX|Nifty 50)</option>
-            <option value="BTC-USD">Bitcoin 24/7 Live (BTC-USD)</option>
-            <option value="ETH-USD">Ethereum 24/7 Live (ETH-USD)</option>
-            <option value="USDINR=X">USD/INR FX (USDINR=X)</option>
-            <option value="custom">Custom Symbol...</option>
-          </select>
-        </div>
-        <div>
-          <label for="predSymbol">Symbol / Instrument Key</label>
+          <label for="predSymbol">Instrument</label>
           <input type="text" id="predSymbol" value="NSE_EQ|INE002A01018" required />
-        </div>
-        <div>
-          <label for="predHorizon">Horizon (Bars)</label>
-          <input type="number" id="predHorizon" value="5" min="1" max="64" required />
         </div>
         <div>
           <label for="predTf">Time Band</label>
@@ -384,34 +482,74 @@
           </select>
         </div>
         <div>
-          <button type="submit" class="btn-primary" id="predBtn" style="width:100%;">Run Prediction</button>
+          <label for="predHorizon">Horizon (Bars)</label>
+          <input type="number" id="predHorizon" value="5" min="1" max="64" required />
+        </div>
+        <div>
+          <button type="submit" class="btn-primary" id="predBtn" style="width:100%;">Run Forecast</button>
         </div>
       </form>
-      <div id="predStatus" class="status-banner hidden"></div>
+      <div id="predStatus" class="banner hidden"></div>
       <div id="predResults" class="hidden">
-        <div class="kpi-grid" id="predKpis"></div>
-        <div id="bpCandleWrap"></div>
-        <div class="chart-wrap">
-          <div class="chart-title">
-            <span>Price History &amp; 95% Forecast Cone</span>
-            <span id="predChartMeta" style="font-family:var(--mono);"></span>
+        <div class="kpi-strip" id="predKpis"></div>
+        <div class="charts-grid">
+          <div id="bpCandleWrap"></div>
+          <div class="chart-box">
+            <div class="chart-head">
+              <h3>95% Time-Band Forecast Cone</h3>
+              <span class="chart-meta" id="predChartMeta"></span>
+            </div>
+            <svg id="predChart" class="chart-svg" viewBox="0 0 720 230" preserveAspectRatio="none"></svg>
           </div>
-          <svg id="predChart" class="chart-svg" viewBox="0 0 720 220" preserveAspectRatio="none"></svg>
         </div>
-        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Feature Attributions</h3>
+        <div class="section-head">
+          <h3>Top Factor Drivers (27-Factor Model)</h3>
+          <button type="button" class="btn-secondary" id="toggleAttrsBtn" style="min-height:30px; padding:4px 10px; font-size:0.76rem;">Show All 27</button>
+        </div>
         <div class="bar-list" id="predBars"></div>
-        <details style="margin-top:14px;">
-          <summary style="cursor:pointer; font-size:0.84rem; color:var(--ink-muted);">Raw Ensemble &amp; Stationarity JSON</summary>
+        <details style="margin-top:16px;">
+          <summary style="cursor:pointer; font-size:0.8rem; color:var(--ink-3);">Model Diagnostics &amp; Stationarity</summary>
           <pre id="predRaw"></pre>
         </details>
       </div>
     </section>
 
-    <!-- BACKTEST TAB -->
-    <section id="tab-backtest" class="card hidden">
-      <form id="backtestForm" class="form-grid">
+    <!-- ENGINE PERFORMANCE TAB -->
+    <section id="tab-perf" class="panel hidden">
+      <form id="perfForm" class="control-bar">
         <div>
-          <label for="btSymbol">Symbol / Instrument Key</label>
+          <label for="perfSymbol">Instrument</label>
+          <input type="text" id="perfSymbol" value="NSE_EQ|INE002A01018" required />
+        </div>
+        <div>
+          <label for="perfTf">Time Band</label>
+          <select id="perfTf">
+            <option value="1d" selected>1 Day (1d)</option>
+            <option value="1w">1 Week (1w)</option>
+            <option value="1h">1 Hour (1h)</option>
+            <option value="15m">15 Min (15m)</option>
+          </select>
+        </div>
+        <div>
+          <label for="perfHorizon">Horizon</label>
+          <input type="number" id="perfHorizon" value="5" min="1" max="20" required />
+        </div>
+        <div>
+          <button type="submit" class="btn-primary" id="perfBtn" style="width:100%;">Evaluate Accuracy</button>
+        </div>
+      </form>
+      <div id="perfStatus" class="banner hidden"></div>
+      <div id="perfResults" class="hidden">
+        <div class="kpi-strip" id="perfKpis"></div>
+        <div class="charts-grid" id="perfCharts"></div>
+      </div>
+    </section>
+
+    <!-- BACKTEST TAB -->
+    <section id="tab-backtest" class="panel hidden">
+      <form id="backtestForm" class="control-bar">
+        <div>
+          <label for="btSymbol">Instrument</label>
           <input type="text" id="btSymbol" value="NSE_EQ|INE002A01018" required />
         </div>
         <div>
@@ -420,7 +558,7 @@
         </div>
         <div>
           <label for="btWindow">Train Window</label>
-          <input type="number" id="btWindow" value="120" min="60" max="1000" required />
+          <input type="number" id="btWindow" value="250" min="60" max="1000" required />
         </div>
         <div>
           <label for="btStep">Step Size</label>
@@ -434,24 +572,24 @@
           <button type="submit" class="btn-primary" id="btBtn" style="width:100%;">Run Backtest</button>
         </div>
       </form>
-      <div id="btStatus" class="status-banner hidden"></div>
+      <div id="btStatus" class="banner hidden"></div>
       <div id="btResultsWrap" class="hidden">
-        <div id="btResults" class="kpi-grid"></div>
-        <div class="chart-wrap">
-          <div class="chart-title">
-            <span>Walk-Forward Equity Curve (Base = 1.00)</span>
-            <span id="btChartMeta" style="font-family:var(--mono);"></span>
+        <div class="kpi-strip" id="btResults"></div>
+        <div class="chart-box" style="margin-top:16px;">
+          <div class="chart-head">
+            <h3>Walk-Forward Equity Curve (Net of Fees)</h3>
+            <span class="chart-meta" id="btChartMeta"></span>
           </div>
-          <svg id="btChart" class="chart-svg" viewBox="0 0 720 220" preserveAspectRatio="none"></svg>
+          <svg id="btChart" class="chart-svg" viewBox="0 0 720 230" preserveAspectRatio="none"></svg>
         </div>
       </div>
     </section>
 
     <!-- OPTIMIZE TAB -->
-    <section id="tab-optimize" class="card hidden">
-      <form id="optForm" class="form-grid">
+    <section id="tab-optimize" class="panel hidden">
+      <form id="optForm" class="control-bar">
         <div style="grid-column: span 2;">
-          <label for="optSymbols">Symbols (comma-separated)</label>
+          <label for="optSymbols">Portfolio Instruments (comma-separated)</label>
           <input type="text" id="optSymbols" value="NSE_EQ|INE002A01018, NSE_EQ|INE467B01029, NSE_EQ|INE040A01034, NSE_EQ|INE009A01021" required />
         </div>
         <div>
@@ -465,7 +603,6 @@
             <option value="1w">1w</option>
             <option value="1h">1h</option>
             <option value="15m">15m</option>
-            <option value="5m">5m</option>
           </select>
         </div>
         <div>
@@ -481,24 +618,22 @@
           <input type="number" id="optTo" value="0.0" min="0.0" max="1.0" step="0.05" required />
         </div>
         <div>
-          <button type="submit" class="btn-primary" id="optBtn" style="width:100%;">Optimize Weights</button>
+          <button type="submit" class="btn-primary" id="optBtn" style="width:100%;">Optimize</button>
         </div>
       </form>
-      <div id="optStatus" class="status-banner hidden"></div>
+      <div id="optStatus" class="banner hidden"></div>
       <div id="optResults" class="hidden">
-        <div class="kpi-grid" id="optKpis"></div>
-        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Optimal Allocation (Unified Σ = D·R_LW·D)</h3>
+        <div class="kpi-strip" id="optKpis"></div>
+        <div class="section-head"><h3>Optimal Weights (Unified Σ = D · R_LW · D)</h3></div>
         <div class="bar-list" id="optBars"></div>
-        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Per-Asset Model Breakdown</h3>
-        <div style="overflow-x:auto;">
-          <table id="optTable" style="width:100%; border-collapse:collapse; font-size:0.82rem; font-family:var(--mono);"></table>
-        </div>
+        <div class="section-head"><h3>Per-Asset Forecast Breakdown</h3></div>
+        <div class="table-wrap"><table id="optTable"></table></div>
       </div>
     </section>
 
-    <!-- F&O OPTION CHAIN TAB -->
-    <section id="tab-fno" class="card hidden">
-      <form id="fnoForm" class="form-grid">
+    <!-- F&O TAB -->
+    <section id="tab-fno" class="panel hidden">
+      <form id="fnoForm" class="control-bar">
         <div>
           <label for="fnoUnderlying">Underlying</label>
           <select id="fnoUnderlying">
@@ -512,78 +647,37 @@
           </select>
         </div>
         <div>
-          <label for="fnoExpiry">Expiry (Optional)</label>
-          <select id="fnoExpiry">
-            <option value="">Nearest Expiry</option>
-          </select>
+          <label for="fnoExpiry">Expiry</label>
+          <select id="fnoExpiry"><option value="">Nearest Expiry</option></select>
         </div>
         <div>
           <button type="submit" class="btn-primary" id="fnoBtn" style="width:100%;">Load Option Chain</button>
         </div>
       </form>
-      <div id="fnoStatus" class="status-banner hidden"></div>
+      <div id="fnoStatus" class="banner hidden"></div>
       <div id="fnoResults" class="hidden">
-        <div class="kpi-grid" id="fnoKpis"></div>
-        <h3 style="margin:18px 0 6px; font-size:0.95rem;">Option Chain (±10 Strikes around ATM)</h3>
-        <div style="overflow-x:auto;">
-          <table id="fnoTable" style="width:100%; border-collapse:collapse; font-size:0.8rem; font-family:var(--mono);"></table>
-        </div>
+        <div class="kpi-strip" id="fnoKpis"></div>
+        <div class="section-head"><h3>Option Chain (±10 Strikes around ATM)</h3></div>
+        <div class="table-wrap"><table id="fnoTable"></table></div>
       </div>
     </section>
 
-    <!-- ENGINE PERFORMANCE TAB -->
-    <section id="tab-perf" class="card hidden">
-      <form id="perfForm" class="form-grid">
+    <!-- OPS TAB -->
+    <section id="tab-ops" class="panel hidden">
+      <form id="opsForm" class="control-bar">
         <div>
-          <label for="perfSymbol">Symbol / Instrument Key</label>
-          <input type="text" id="perfSymbol" value="NSE_EQ|INE002A01018" required />
-        </div>
-        <div>
-          <label for="perfHorizon">Horizon</label>
-          <input type="number" id="perfHorizon" value="5" min="1" max="20" required />
-        </div>
-        <div>
-          <label for="perfTf">Time Band</label>
-          <select id="perfTf">
-            <option value="1d" selected>1 Day (1d)</option>
-            <option value="1w">1 Week (1w)</option>
-            <option value="1h">1 Hour (1h)</option>
-            <option value="15m">15 Min (15m)</option>
-          </select>
-        </div>
-        <div>
-          <button type="submit" class="btn-primary" id="perfBtn" style="width:100%;">Evaluate Engine Performance</button>
-        </div>
-      </form>
-      <div id="perfStatus" class="status-banner hidden"></div>
-      <div id="perfResults" class="hidden">
-        <div class="kpi-grid" id="perfKpis"></div>
-        <div id="perfCharts"></div>
-      </div>
-    </section>
-
-    <!-- FEED & TRAIN TAB -->
-    <section id="tab-ops" class="card hidden">
-      <form id="opsForm" class="form-grid">
-        <div>
-          <label for="opsSymbol">Symbol / Instrument Key</label>
+          <label for="opsSymbol">Instrument</label>
           <input type="text" id="opsSymbol" value="NSE_EQ|INE002A01018" required />
         </div>
         <div>
-          <label for="opsDays">Lookback Days (Feed)</label>
+          <label for="opsDays">Lookback Days</label>
           <input type="number" id="opsDays" value="365" min="30" max="3650" required />
         </div>
-        <div>
-          <button type="button" class="btn-secondary" id="feedBtn" style="width:100%;">Ingest Feed</button>
-        </div>
-        <div>
-          <button type="button" class="btn-primary" id="trainBtn" style="width:100%;">Train / Drift Check</button>
-        </div>
-        <div>
-          <button type="button" class="btn-secondary" id="rbBtn" style="width:100%;">Rollback Model</button>
-        </div>
+        <div><button type="button" class="btn-secondary" id="feedBtn" style="width:100%;">Ingest Feed</button></div>
+        <div><button type="button" class="btn-primary" id="trainBtn" style="width:100%;">Train / Drift Check</button></div>
+        <div><button type="button" class="btn-secondary" id="rbBtn" style="width:100%;">Rollback Model</button></div>
       </form>
-      <div id="opsStatus" class="status-banner hidden"></div>
+      <div id="opsStatus" class="banner hidden"></div>
       <pre id="opsRaw" class="hidden"></pre>
     </section>
   </div>
@@ -606,106 +700,58 @@
     }
 
     const headers = () => ({ "Content-Type": "application/json" });
-
-    const setStatus = (el, msg, isError = false) => {
+    const pct = (v) => `${(v * 100).toFixed(2)}%`;
+    const setStatus = (el, msg, isErr = false) => {
       el.textContent = msg;
       el.classList.remove("hidden", "error");
-      if (isError) el.classList.add("error");
+      if (isErr) el.classList.add("error");
     };
 
-    const pct = (v) => `${(v * 100).toFixed(3)}%`;
-
-    function renderLineChart(svgEl, points, options = {}) {
-      if (!points || points.length < 2) {
-        svgEl.innerHTML = "";
-        return;
-      }
-      const W = 720, H = 220, padL = 54, padR = 16, padT = 14, padB = 26;
-      const vals = points.map((p) => p.y);
-      const path = options.path || [];
-      if (path.length) {
-        path.forEach((pt) => vals.push(pt.upper_95, pt.lower_95, pt.mean));
-      } else if (options.band) {
-        vals.push(options.band.upper, options.band.lower, options.band.mean);
-      }
-      if (options.baseline !== undefined) vals.push(options.baseline);
-      const minY = Math.min(...vals);
-      const maxY = Math.max(...vals);
-      const spanY = Math.max(maxY - minY, 1e-9);
-      const totalPts = path.length ? points.length + path.length : (options.band ? points.length + 1 : points.length);
-
-      const xAt = (i) => padL + (i / Math.max(totalPts - 1, 1)) * (W - padL - padR);
-      const yAt = (v) => H - padB - ((v - minY) / spanY) * (H - padT - padB);
-
-      const linePath = points
-        .map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.y).toFixed(1)}`)
-        .join(" ");
-
-      let extra = "";
-      if (options.baseline !== undefined) {
-        const by = yAt(options.baseline).toFixed(1);
-        extra += `<line x1="${padL}" y1="${by}" x2="${W - padR}" y2="${by}" stroke="#a8a59b" stroke-dasharray="4 4" stroke-width="1"/>`;
-      }
-      if (path.length) {
-        const lastIdx = points.length - 1;
-        const lx = xAt(lastIdx).toFixed(1), ly = yAt(points[lastIdx].y).toFixed(1);
-        const upperPts = [`${lx},${ly}`];
-        const lowerPts = [];
-        const meanCmds = [`M${lx},${ly}`];
-        path.forEach((pt, idx) => {
-          const xi = xAt(points.length + idx).toFixed(1);
-          upperPts.push(`${xi},${yAt(pt.upper_95).toFixed(1)}`);
-          lowerPts.unshift(`${xi},${yAt(pt.lower_95).toFixed(1)}`);
-          meanCmds.push(`L${xi},${yAt(pt.mean).toFixed(1)}`);
-        });
-        extra += `<polygon points="${upperPts.concat(lowerPts).join(" ")}" fill="rgba(19,78,74,0.18)"/>`;
-        extra += `<path d="${meanCmds.join(" ")}" fill="none" stroke="#134e4a" stroke-width="2" stroke-dasharray="4 3"/>`;
-        const endPt = path[path.length - 1];
-        extra += `<circle cx="${xAt(points.length + path.length - 1).toFixed(1)}" cy="${yAt(endPt.mean).toFixed(1)}" r="3.5" fill="#134e4a"/>`;
-      } else if (options.band) {
-        const lastIdx = points.length - 1;
-        const nextIdx = points.length;
-        const lx = xAt(lastIdx).toFixed(1), ly = yAt(points[lastIdx].y).toFixed(1);
-        const nx = xAt(nextIdx).toFixed(1);
-        const uy = yAt(options.band.upper).toFixed(1);
-        const lwy = yAt(options.band.lower).toFixed(1);
-        const my = yAt(options.band.mean).toFixed(1);
-        extra += `<polygon points="${lx},${ly} ${nx},${uy} ${nx},${lwy}" fill="rgba(19,78,74,0.18)"/>`;
-        extra += `<line x1="${lx}" y1="${ly}" x2="${nx}" y2="${my}" stroke="#134e4a" stroke-width="2" stroke-dasharray="4 3"/>`;
-        extra += `<circle cx="${nx}" cy="${my}" r="3.5" fill="#134e4a"/>`;
-      }
-
-      const firstTs = points[0].ts;
-      const lastTs = path.length ? path[path.length - 1].label : points[points.length - 1].ts;
-      svgEl.innerHTML = `
-        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
-        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d5d2c8" stroke-width="1"/>
-        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${maxY.toFixed(2)}</text>
-        <text x="${padL - 6}" y="${H - padB}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${minY.toFixed(2)}</text>
-        <text x="${padL}" y="${H - 8}" font-size="10" fill="#52514c" font-family="monospace">${firstTs}</text>
-        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10" fill="#52514c" font-family="monospace">${lastTs}</text>
-        ${extra}
-        <path d="${linePath}" fill="none" stroke="${options.color || "#134e4a"}" stroke-width="2"/>
-      `;
-    }
-
-    async function checkHealth() {
+    // Health check
+    (async () => {
       const dot = document.getElementById("healthDot");
       const txt = document.getElementById("healthText");
       try {
-        const res = await fetch(apiUrl("/health"));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const d = await res.json();
+        const r = await fetch(apiUrl("/health"));
+        const d = await r.json();
+        if (!r.ok) throw new Error();
         dot.className = "dot ok";
-        txt.textContent = `OK · Upstox:${d.upstox_configured ? "ON" : "OFF"}`;
-      } catch (err) {
+        txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"}`;
+      } catch {
         dot.className = "dot err";
-        txt.textContent = "Offline";
+        txt.textContent = "OFFLINE";
       }
-    }
-    checkHealth();
+    })();
 
-    // All-instrument catalog search
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
+        btn.setAttribute("aria-selected", "true");
+        const target = btn.dataset.tab;
+        ["predict", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
+          document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
+        });
+      });
+    });
+
+    // Quick Picks
+    function setActiveSymbol(sym) {
+      document.getElementById("predSymbol").value = sym;
+      document.getElementById("perfSymbol").value = sym;
+      document.getElementById("btSymbol").value = sym;
+      document.getElementById("opsSymbol").value = sym;
+      document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.sym === sym));
+    }
+
+    document.querySelectorAll(".chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        setActiveSymbol(chip.dataset.sym);
+        document.getElementById("predictForm").requestSubmit();
+      });
+    });
+
+    // Instrument Catalog Search
     const instExchange = document.getElementById("instExchange");
     const instSearch = document.getElementById("instSearch");
     const instDropdown = document.getElementById("instDropdown");
@@ -724,19 +770,16 @@
           instDropdown.classList.add("hidden");
           return;
         }
-        if (!d.items || !d.items.length) {
-          instDropdown.innerHTML = `<div class="search-item"><span>No matching instruments</span></div>`;
-          instDropdown.classList.remove("hidden");
-          return;
-        }
-        instDropdown.innerHTML = d.items
-          .map(
-            (it) => `<div class="search-item" data-key="${it.instrument_key}" data-sym="${it.trading_symbol}">
-              <span><strong>${it.trading_symbol}</strong> · ${it.name}</span>
-              <small>${it.segment} · ${it.instrument_key}</small>
-            </div>`
-          )
-          .join("");
+        instDropdown.innerHTML = d.items?.length
+          ? d.items
+              .map(
+                (it) => `<div class="search-item" data-key="${it.instrument_key}" data-sym="${it.trading_symbol}">
+                  <span><strong>${it.trading_symbol}</strong> · ${it.name}</span>
+                  <small>${it.segment} · ${it.instrument_key}</small>
+                </div>`
+              )
+              .join("")
+          : `<div class="search-item"><span>No matching instruments</span></div>`;
         instDropdown.classList.remove("hidden");
       } catch {}
     }
@@ -752,39 +795,83 @@
       const row = e.target.closest(".search-item[data-key]");
       if (!row) return;
       const key = row.dataset.key;
-      const sym = row.dataset.sym;
-      document.getElementById("predSymbol").value = key;
-      document.getElementById("btSymbol").value = key;
-      document.getElementById("perfSymbol").value = key;
-      document.getElementById("opsSymbol").value = key;
+      setActiveSymbol(key);
       const optBox = document.getElementById("optSymbols");
-      if (!optBox.value.includes(key)) {
-        optBox.value = optBox.value.trim() ? `${optBox.value.trim()}, ${key}` : key;
-      }
-      instSearch.value = `${sym} (${key})`;
+      if (!optBox.value.includes(key)) optBox.value = optBox.value.trim() ? `${optBox.value.trim()}, ${key}` : key;
+      instSearch.value = `${row.dataset.sym} (${key})`;
       instDropdown.classList.add("hidden");
+      document.getElementById("predictForm").requestSubmit();
     });
     document.addEventListener("click", (e) => {
-      if (!e.target.closest(".search-bar")) instDropdown.classList.add("hidden");
+      if (!e.target.closest(".discovery")) instDropdown.classList.add("hidden");
     });
 
-    // Tabs
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
-        btn.setAttribute("aria-selected", "true");
-        const target = btn.dataset.tab;
-        ["predict", "backtest", "optimize", "fno", "perf", "ops"].forEach((t) => {
-          document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
+    // Inline SVG Chart Renderer (Forecast Cone & Equity Curve)
+    function renderLineChart(svgEl, points, options = {}) {
+      if (!points || points.length < 2) { svgEl.innerHTML = ""; return; }
+      const W = 720, H = 230, padL = 58, padR = 18, padT = 16, padB = 28;
+      const vals = points.map((p) => p.y);
+      const path = options.path || [];
+      path.forEach((pt) => vals.push(pt.upper_95, pt.lower_95, pt.mean));
+      if (options.baseline !== undefined) vals.push(options.baseline);
+      const minY = Math.min(...vals), maxY = Math.max(...vals);
+      const spanY = Math.max(maxY - minY, 1e-9);
+      const totalPts = points.length + path.length;
+      const xAt = (i) => padL + (i / Math.max(totalPts - 1, 1)) * (W - padL - padR);
+      const yAt = (v) => H - padB - ((v - minY) / spanY) * (H - padT - padB);
+      const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.y).toFixed(1)}`).join(" ");
+
+      let extra = "";
+      if (options.baseline !== undefined) {
+        const by = yAt(options.baseline).toFixed(1);
+        extra += `<line x1="${padL}" y1="${by}" x2="${W - padR}" y2="${by}" stroke="#9a968c" stroke-dasharray="4 4" stroke-width="1"/>`;
+      }
+      if (path.length) {
+        const lx = xAt(points.length - 1).toFixed(1), ly = yAt(points[points.length - 1].y).toFixed(1);
+        const upperPts = [`${lx},${ly}`], lowerPts = [], meanCmds = [`M${lx},${ly}`];
+        path.forEach((pt, idx) => {
+          const xi = xAt(points.length + idx).toFixed(1);
+          upperPts.push(`${xi},${yAt(pt.upper_95).toFixed(1)}`);
+          lowerPts.unshift(`${xi},${yAt(pt.lower_95).toFixed(1)}`);
+          meanCmds.push(`L${xi},${yAt(pt.mean).toFixed(1)}`);
         });
-      });
-    });
+        extra += `<polygon points="${upperPts.concat(lowerPts).join(" ")}" fill="rgba(15,76,69,0.16)"/>`;
+        extra += `<path d="${meanCmds.join(" ")}" fill="none" stroke="#0f4c45" stroke-width="2" stroke-dasharray="4 3"/>`;
+        const endPt = path[path.length - 1];
+        extra += `<circle cx="${xAt(totalPts - 1).toFixed(1)}" cy="${yAt(endPt.mean).toFixed(1)}" r="3.5" fill="#0f4c45"/>`;
+      }
 
-    // Preset sync
-    const predPreset = document.getElementById("predPreset");
-    const predSymbol = document.getElementById("predSymbol");
-    predPreset.addEventListener("change", () => {
-      if (predPreset.value !== "custom") predSymbol.value = predPreset.value;
+      svgEl.innerHTML = `
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#d9d4c7" stroke-width="1"/>
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d9d4c7" stroke-width="1"/>
+        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${maxY.toFixed(2)}</text>
+        <text x="${padL - 6}" y="${H - padB}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${minY.toFixed(2)}</text>
+        <text x="${padL}" y="${H - 8}" font-size="10" fill="#4b4944" font-family="monospace">${points[0].ts}</text>
+        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${path.length ? path[path.length - 1].label : points[points.length - 1].ts}</text>
+        ${extra}
+        <path d="${linePath}" fill="none" stroke="#151412" stroke-width="1.8"/>
+      `;
+    }
+
+    // Factor attribution rendering with Top-12 / All-27 toggle
+    let lastAttrs = [];
+    let showAllAttrs = false;
+    function renderAttrBars() {
+      const slice = showAllAttrs ? lastAttrs : lastAttrs.slice(0, 12);
+      const maxAbs = Math.max(...slice.map(([, v]) => Math.abs(v)), 1e-9);
+      document.getElementById("predBars").innerHTML = slice.length
+        ? slice
+            .map(([k, v]) => {
+              const w = Math.min(100, (Math.abs(v) / maxAbs) * 100).toFixed(1);
+              return `<div class="bar-row"><span>${k}</span><div class="bar-track"><div class="bar-fill ${v < 0 ? "neg" : ""}" style="width:${w}%"></div></div><span style="text-align:right;">${(v * 10000).toFixed(1)} bps</span></div>`;
+            })
+            .join("")
+        : "<p>No attributions returned.</p>";
+      document.getElementById("toggleAttrsBtn").textContent = showAllAttrs ? "Show Top 12" : `Show All ${lastAttrs.length}`;
+    }
+    document.getElementById("toggleAttrsBtn").addEventListener("click", () => {
+      showAllAttrs = !showAllAttrs;
+      renderAttrBars();
     });
 
     // Predict
@@ -794,19 +881,19 @@
       const status = document.getElementById("predStatus");
       const results = document.getElementById("predResults");
       btn.disabled = true;
-      setStatus(status, "Running Bayesian + GARCH prediction...");
+      setStatus(status, "Running BayesianRidge + GARCH(1,1)-t + TimesFM 2.5 LoRA forecast...");
       try {
-        const res = await fetch(apiUrl("/predict"), {
-          method: "POST",
-          headers: headers(false),
-          body: JSON.stringify({
-            symbol: predSymbol.value.trim(),
-            horizon: Number(document.getElementById("predHorizon").value),
-            timeframe: document.getElementById("predTf").value,
-            use_timesfm: true,
-            include_attributions: true,
+        const sym = document.getElementById("predSymbol").value.trim();
+        const tf = document.getElementById("predTf").value;
+        const h = Number(document.getElementById("predHorizon").value);
+        const [res, cRes] = await Promise.all([
+          fetch(apiUrl("/predict"), {
+            method: "POST",
+            headers: headers(),
+            body: JSON.stringify({ symbol: sym, horizon: h, timeframe: tf, use_timesfm: true, include_attributions: true }),
           }),
-        });
+          fetch(apiUrl(`/chart-spec?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&kind=candlestick`)),
+        ]);
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
@@ -815,51 +902,28 @@
         const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [
           ["Expected Return (μ)", pct(d.mean), d.mean >= 0 ? "up" : "down"],
-          ["Volatility (σ)", pct(d.std_dev), ""],
+          ["Total Volatility (σ)", pct(d.std_dev), ""],
           ["VaR 95%", pct(d.var_95), "down"],
           ["CVaR 95%", pct(d.cvar_95), "down"],
           ["AA Bias / Scale", `${((aa.bias || 0) * 100).toFixed(2)}% / ${(aa.var_scale || 1).toFixed(2)}x`, ""],
           ["Stationary", d.stationarity?.is_stationary ? "YES" : "NO", ""],
         ];
         document.getElementById("predKpis").innerHTML = kpis
-          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
 
+        if (bpRenderChart && cRes.ok) {
+          document.getElementById("bpCandleWrap").innerHTML = bpRenderChart(await cRes.json(), { theme: "light" });
+        }
         const histPts = (d.history_series || []).map((p) => ({ ts: p.ts, y: p.close }));
         const fb = d.forecast_band;
-        renderLineChart(document.getElementById("predChart"), histPts, {
-          path: d.forecast_path || [],
-          band: fb ? { mean: fb.projected_mean, upper: fb.upper_95, lower: fb.lower_95 } : null,
-        });
+        renderLineChart(document.getElementById("predChart"), histPts, { path: d.forecast_path || [] });
         document.getElementById("predChartMeta").textContent = fb
-          ? `Last: ${fb.last_close.toFixed(2)} → Proj: ${fb.projected_mean.toFixed(2)} [${fb.lower_95.toFixed(2)}, ${fb.upper_95.toFixed(2)}]`
+          ? `Last ${fb.last_close.toFixed(2)} → ${fb.projected_mean.toFixed(2)} [${fb.lower_95.toFixed(2)}, ${fb.upper_95.toFixed(2)}]`
           : "";
 
-        // Render BlogsPro Candlestick OHLC Chart via BlogsPro chart-engine
-        const candleEl = document.getElementById("bpCandleWrap");
-        if (bpRenderChart) {
-          try {
-            const cRes = await fetch(
-              apiUrl(`/chart-spec?symbol=${encodeURIComponent(predSymbol.value.trim())}&timeframe=${encodeURIComponent(document.getElementById("predTf").value)}&kind=candlestick`)
-            );
-            if (cRes.ok) {
-              const spec = await cRes.json();
-              candleEl.innerHTML = bpRenderChart(spec, { theme: "light" });
-            }
-          } catch {}
-        }
-
-        const attrs = Object.entries(d.attributions || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-        const maxAbs = Math.max(...attrs.map(([, v]) => Math.abs(v)), 1e-9);
-        document.getElementById("predBars").innerHTML = attrs.length
-          ? attrs
-              .map(([k, v]) => {
-                const w = Math.min(100, (Math.abs(v) / maxAbs) * 100).toFixed(1);
-                return `<div class="bar-row"><span>${k}</span><div class="bar-track"><div class="bar-fill ${v < 0 ? "neg" : ""}" style="width:${w}%"></div></div><span>${(v * 10000).toFixed(2)} bps</span></div>`;
-              })
-              .join("")
-          : "<p>No attributions returned.</p>";
-
+        lastAttrs = Object.entries(d.attributions || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+        renderAttrBars();
         document.getElementById("predRaw").textContent = JSON.stringify(
           { components: d.components, stationarity: d.stationarity },
           null,
@@ -873,6 +937,49 @@
       }
     });
 
+    // Performance
+    document.getElementById("perfForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("perfBtn");
+      const status = document.getElementById("perfStatus");
+      const resEl = document.getElementById("perfResults");
+      btn.disabled = true;
+      setStatus(status, "Computing expanding-window accuracy progression on real market data...");
+      try {
+        const sym = document.getElementById("perfSymbol").value.trim();
+        const h = Number(document.getElementById("perfHorizon").value);
+        const tf = document.getElementById("perfTf").value;
+        const res = await fetch(apiUrl(`/performance?symbol=${encodeURIComponent(sym)}&horizon=${h}&timeframe=${encodeURIComponent(tf)}`));
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        status.classList.add("hidden");
+        resEl.classList.remove("hidden");
+        const sign = d.accuracy_delta_pct >= 0 ? "+" : "";
+        document.getElementById("perfKpis").innerHTML = [
+          ["Real Bars", d.n_bars, ""],
+          ["Initial → Latest Acc.", `${d.initial_accuracy_pct}% → ${d.latest_accuracy_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
+          ["Accuracy Change", `${sign}${d.accuracy_delta_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
+          ["RMSE Reduction", `${d.rmse_reduction_bps} bps`, d.rmse_reduction_bps >= 0 ? "up" : "down"],
+          ["AA Reconciled", `${d.adaptive_alpha?.n_reconciled || 0} (${(d.adaptive_alpha?.var_scale || 1).toFixed(2)}x)`, ""],
+        ]
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+          .join("");
+
+        const chartsEl = document.getElementById("perfCharts");
+        if (bpRenderChart) {
+          chartsEl.innerHTML = [d.charts.candlestick, d.charts.accuracy, d.charts.returns, d.charts.rmse]
+            .map((s) => bpRenderChart(s, { theme: "light" }))
+            .join("");
+        } else {
+          chartsEl.innerHTML = `<pre>${JSON.stringify(d.progression, null, 2)}</pre>`;
+        }
+      } catch (err) {
+        resEl.classList.add("hidden");
+        setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     // Backtest
     document.getElementById("backtestForm").addEventListener("submit", async (e) => {
@@ -880,13 +987,12 @@
       const btn = document.getElementById("btBtn");
       const status = document.getElementById("btStatus");
       const wrapEl = document.getElementById("btResultsWrap");
-      const resEl = document.getElementById("btResults");
       btn.disabled = true;
       setStatus(status, "Running causal walk-forward backtest...");
       try {
         const res = await fetch(apiUrl("/backtest"), {
           method: "POST",
-          headers: headers(false),
+          headers: headers(),
           body: JSON.stringify({
             symbol: document.getElementById("btSymbol").value.trim(),
             horizon: Number(document.getElementById("btHorizon").value),
@@ -899,23 +1005,20 @@
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
         wrapEl.classList.remove("hidden");
-        const kpis = [
+        document.getElementById("btResults").innerHTML = [
           ["Eval Steps", d.n_steps, ""],
           ["RankIC", d.rank_ic.toFixed(4), d.rank_ic >= 0 ? "up" : "down"],
           ["Dir. Accuracy", pct(d.directional_accuracy), ""],
-          ["Cum. Return", pct(d.cumulative_return), d.cumulative_return >= 0 ? "up" : "down"],
+          ["Strategy Return", pct(d.cumulative_return), d.cumulative_return >= 0 ? "up" : "down"],
+          ["Benchmark Return", pct(d.benchmark_return || 0), ""],
           ["Ann. Sharpe", d.annualized_sharpe.toFixed(2), ""],
           ["Max Drawdown", pct(d.max_drawdown), "down"],
-        ];
-        resEl.innerHTML = kpis
-          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+        ]
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
-
         const eqPts = (d.equity_curve || []).map((p) => ({ ts: p.ts, y: p.equity }));
-        renderLineChart(document.getElementById("btChart"), eqPts, { baseline: 1.0, color: "#134e4a" });
-        document.getElementById("btChartMeta").textContent = eqPts.length
-          ? `Final Equity: ${eqPts[eqPts.length - 1].y.toFixed(4)}x`
-          : "";
+        renderLineChart(document.getElementById("btChart"), eqPts, { baseline: 1.0 });
+        document.getElementById("btChartMeta").textContent = eqPts.length ? `Final: ${eqPts[eqPts.length - 1].y.toFixed(4)}x` : "";
       } catch (err) {
         wrapEl.classList.add("hidden");
         setStatus(status, err.message, true);
@@ -924,7 +1027,6 @@
       }
     });
 
-
     // Optimize
     document.getElementById("optForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -932,16 +1034,12 @@
       const status = document.getElementById("optStatus");
       const resEl = document.getElementById("optResults");
       btn.disabled = true;
-      setStatus(status, "Running Ledoit-Wolf + SLSQP optimization...");
+      setStatus(status, "Optimizing unified Bayesian + GARCH + TimesFM + Ledoit-Wolf portfolio...");
       try {
-        const symbols = document
-          .getElementById("optSymbols")
-          .value.split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
+        const symbols = document.getElementById("optSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
         const res = await fetch(apiUrl("/optimize"), {
           method: "POST",
-          headers: headers(true),
+          headers: headers(),
           body: JSON.stringify({
             symbols,
             horizon: Number(document.getElementById("optHorizon").value),
@@ -956,42 +1054,28 @@
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
         resEl.classList.remove("hidden");
-        const kpis = [
+        document.getElementById("optKpis").innerHTML = [
           ["Total Allocation", pct(d.total_allocation), ""],
           ["Expected Return", pct(d.expected_return), d.expected_return >= 0 ? "up" : "down"],
           ["Portfolio Std", pct(d.expected_std), ""],
           ["Sharpe Est.", d.sharpe_estimate.toFixed(3), ""],
           ["Shrinkage α", d.shrinkage_alpha.toFixed(3), ""],
-        ];
-        document.getElementById("optKpis").innerHTML = kpis
-          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+        ]
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
-
         document.getElementById("optBars").innerHTML = Object.entries(d.weights || {})
           .sort((a, b) => b[1] - a[1])
           .map(([sym, w]) => {
             const wp = (w * 100).toFixed(1);
-            return `<div class="bar-row"><span>${sym}</span><div class="bar-track"><div class="bar-fill" style="width:${wp}%"></div></div><span>${wp}%</span></div>`;
+            return `<div class="bar-row"><span>${sym}</span><div class="bar-track"><div class="bar-fill" style="width:${wp}%"></div></div><span style="text-align:right;">${wp}%</span></div>`;
           })
           .join("");
-
         const rows = (d.asset_forecasts || []).map((a) => {
           const w = ((d.weights || {})[a.symbol] || 0) * 100;
-          return `<tr style="border-bottom:1px solid var(--surface-muted);">
-            <td style="padding:6px 8px;">${a.symbol}</td>
-            <td style="padding:6px 8px;">${pct(a.mean)}</td>
-            <td style="padding:6px 8px;">${pct(a.std_dev)}</td>
-            <td style="padding:6px 8px;">${pct(a.var_95)}</td>
-            <td style="padding:6px 8px;">${a.vol_method}</td>
-            <td style="padding:6px 8px;">${a.has_timesfm ? "ON" : "OFF"}</td>
-            <td style="padding:6px 8px; font-weight:700;">${w.toFixed(1)}%</td>
-          </tr>`;
+          return `<tr><td>${a.symbol}</td><td>${pct(a.mean)}</td><td>${pct(a.std_dev)}</td><td>${pct(a.var_95)}</td><td>${a.vol_method}</td><td>${a.has_timesfm ? "ON" : "OFF"}</td><td style="font-weight:700;">${w.toFixed(1)}%</td></tr>`;
         }).join("");
         document.getElementById("optTable").innerHTML =
-          `<thead><tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--ink-muted);">
-            <th style="padding:6px 8px;">Symbol</th><th style="padding:6px 8px;">μ</th><th style="padding:6px 8px;">σ</th>
-            <th style="padding:6px 8px;">VaR 95%</th><th style="padding:6px 8px;">Vol</th><th style="padding:6px 8px;">TimesFM</th><th style="padding:6px 8px;">Weight</th>
-          </tr></thead><tbody>${rows}</tbody>`;
+          `<thead><tr><th>Symbol</th><th>μ</th><th>σ</th><th>VaR 95%</th><th>Vol</th><th>TimesFM</th><th>Weight</th></tr></thead><tbody>${rows}</tbody>`;
       } catch (err) {
         resEl.classList.add("hidden");
         setStatus(status, err.message, true);
@@ -999,58 +1083,6 @@
         btn.disabled = false;
       }
     });
-
-
-    // Ops (Feed, Train, Rollback)
-    async function runOps(path, bodyFn, label) {
-      const status = document.getElementById("opsStatus");
-      const raw = document.getElementById("opsRaw");
-      const btns = ["feedBtn", "trainBtn", "rbBtn"].map((id) => document.getElementById(id));
-      btns.forEach((b) => (b.disabled = true));
-      setStatus(status, `${label}...`);
-      try {
-        const res = await fetch(apiUrl(path), {
-          method: "POST",
-          headers: headers(true),
-          body: JSON.stringify(bodyFn()),
-        });
-        const d = await res.json();
-        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        setStatus(status, `${label} completed.`);
-        raw.classList.remove("hidden");
-        raw.textContent = JSON.stringify(d, null, 2);
-      } catch (err) {
-        raw.classList.add("hidden");
-        setStatus(status, err.message, true);
-      } finally {
-        btns.forEach((b) => (b.disabled = false));
-      }
-    }
-
-    document.getElementById("feedBtn").addEventListener("click", () =>
-      runOps(
-        "/feed",
-        () => ({
-          fetch_symbol: document.getElementById("opsSymbol").value.trim(),
-          lookback_days: Number(document.getElementById("opsDays").value),
-        }),
-        "Ingesting market feed"
-      )
-    );
-    document.getElementById("trainBtn").addEventListener("click", () =>
-      runOps(
-        "/train",
-        () => ({ symbol: document.getElementById("opsSymbol").value.trim(), horizon: 1, force: false }),
-        "Running drift check & training"
-      )
-    );
-    document.getElementById("rbBtn").addEventListener("click", () =>
-      runOps(
-        "/rollback",
-        () => ({ symbol: document.getElementById("opsSymbol").value.trim(), horizon: 1 }),
-        "Rolling back model"
-      )
-    );
 
     // F&O Option Chain
     document.getElementById("fnoForm").addEventListener("submit", async (e) => {
@@ -1070,45 +1102,28 @@
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
         resEl.classList.remove("hidden");
-
-        // Populate expiries dropdown
-        const exps = d.available_expiries || [];
-        if (exps.length) {
-          expSel.innerHTML = exps.map((x) => `<option value="${x}" ${x === d.expiry ? "selected" : ""}>${x}</option>`).join("");
+        if (d.available_expiries?.length) {
+          expSel.innerHTML = d.available_expiries.map((x) => `<option value="${x}" ${x === d.expiry ? "selected" : ""}>${x}</option>`).join("");
         }
-
-        const kpis = [
+        document.getElementById("fnoKpis").innerHTML = [
           ["Spot", d.spot.toFixed(2), ""],
           ["Expiry", d.expiry, ""],
           ["PCR (OI)", d.pcr_oi.toFixed(3), d.pcr_oi >= 1 ? "up" : "down"],
           ["Max Pain", d.max_pain.toFixed(0), ""],
           ["ATM Straddle", `${d.atm_straddle.toFixed(2)} (${pct(d.atm_implied_move_pct)})`, ""],
-        ];
-        document.getElementById("fnoKpis").innerHTML = kpis
-          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+        ]
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
-
         const rows = (d.strikes || []).map((r) => {
           const isAtm = r.strike === d.atm_strike;
-          const bg = isAtm ? "background:var(--surface-muted); font-weight:700;" : "";
-          return `<tr style="border-bottom:1px solid var(--surface-muted); ${bg}">
-            <td style="padding:5px 6px;">${(r.ce_oi / 1000).toFixed(1)}k</td>
-            <td style="padding:5px 6px;">${r.ce_iv.toFixed(1)}%</td>
-            <td style="padding:5px 6px;">${r.ce_delta.toFixed(2)}</td>
-            <td style="padding:5px 6px; color:var(--up);">${r.ce_ltp.toFixed(2)}</td>
-            <td style="padding:5px 8px; text-align:center; border-left:1px solid var(--border); border-right:1px solid var(--border);">${r.strike.toFixed(0)}</td>
-            <td style="padding:5px 6px; color:var(--down);">${r.pe_ltp.toFixed(2)}</td>
-            <td style="padding:5px 6px;">${r.pe_delta.toFixed(2)}</td>
-            <td style="padding:5px 6px;">${r.pe_iv.toFixed(1)}%</td>
-            <td style="padding:5px 6px;">${(r.pe_oi / 1000).toFixed(1)}k</td>
+          return `<tr class="${isAtm ? "atm-row" : ""}">
+            <td>${(r.ce_oi / 1000).toFixed(1)}k</td><td>${r.ce_iv.toFixed(1)}%</td><td>${r.ce_delta.toFixed(2)}</td><td class="up">${r.ce_ltp.toFixed(2)}</td>
+            <td style="text-align:center; border-left:1px solid var(--rule); border-right:1px solid var(--rule);">${r.strike.toFixed(0)}</td>
+            <td class="down">${r.pe_ltp.toFixed(2)}</td><td>${r.pe_delta.toFixed(2)}</td><td>${r.pe_iv.toFixed(1)}%</td><td>${(r.pe_oi / 1000).toFixed(1)}k</td>
           </tr>`;
         }).join("");
         document.getElementById("fnoTable").innerHTML =
-          `<thead><tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--ink-muted);">
-            <th style="padding:6px;">CE OI</th><th style="padding:6px;">CE IV</th><th style="padding:6px;">CE Δ</th><th style="padding:6px;">CE LTP</th>
-            <th style="padding:6px; text-align:center;">Strike</th>
-            <th style="padding:6px;">PE LTP</th><th style="padding:6px;">PE Δ</th><th style="padding:6px;">PE IV</th><th style="padding:6px;">PE OI</th>
-          </tr></thead><tbody>${rows}</tbody>`;
+          `<thead><tr><th>CE OI</th><th>CE IV</th><th>CE Δ</th><th>CE LTP</th><th style="text-align:center;">Strike</th><th>PE LTP</th><th>PE Δ</th><th>PE IV</th><th>PE OI</th></tr></thead><tbody>${rows}</tbody>`;
       } catch (err) {
         resEl.classList.add("hidden");
         setStatus(status, err.message, true);
@@ -1117,52 +1132,33 @@
       }
     });
 
-    // Engine Performance Visual Charts
-    document.getElementById("perfForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("perfBtn");
-      const status = document.getElementById("perfStatus");
-      const resEl = document.getElementById("perfResults");
-      btn.disabled = true;
-      setStatus(status, "Computing expanding-window accuracy progression on real market data...");
+    // Ops
+    async function runOps(path, bodyFn, label) {
+      const status = document.getElementById("opsStatus");
+      const raw = document.getElementById("opsRaw");
+      const btns = ["feedBtn", "trainBtn", "rbBtn"].map((id) => document.getElementById(id));
+      btns.forEach((b) => (b.disabled = true));
+      setStatus(status, `${label}...`);
       try {
-        const sym = document.getElementById("perfSymbol").value.trim();
-        const h = Number(document.getElementById("perfHorizon").value);
-        const tf = document.getElementById("perfTf").value;
-        const res = await fetch(
-          apiUrl(`/performance?symbol=${encodeURIComponent(sym)}&horizon=${h}&timeframe=${encodeURIComponent(tf)}`)
-        );
+        const res = await fetch(apiUrl(path), { method: "POST", headers: headers(), body: JSON.stringify(bodyFn()) });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        status.classList.add("hidden");
-        resEl.classList.remove("hidden");
-
-        const deltaSign = d.accuracy_delta_pct >= 0 ? "+" : "";
-        const kpis = [
-          ["Real Bars", d.n_bars, ""],
-          ["Initial → Latest Acc.", `${d.initial_accuracy_pct}% → ${d.latest_accuracy_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
-          ["Accuracy Change", `${deltaSign}${d.accuracy_delta_pct}%`, d.accuracy_delta_pct >= 0 ? "up" : "down"],
-          ["RMSE Reduction", `${d.rmse_reduction_bps} bps`, d.rmse_reduction_bps >= 0 ? "up" : "down"],
-          ["AA Reconciled", `${d.adaptive_alpha?.n_reconciled || 0} (var ${(d.adaptive_alpha?.var_scale || 1).toFixed(2)}x)`, ""],
-        ];
-        document.getElementById("perfKpis").innerHTML = kpis
-          .map(([l, v, c]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
-          .join("");
-
-        const chartsEl = document.getElementById("perfCharts");
-        if (bpRenderChart) {
-          const specs = [d.charts.candlestick, d.charts.accuracy, d.charts.returns, d.charts.rmse];
-          chartsEl.innerHTML = specs.map((s) => bpRenderChart(s, { theme: "light" })).join("");
-        } else {
-          chartsEl.innerHTML = `<pre>${JSON.stringify(d.progression, null, 2)}</pre>`;
-        }
+        setStatus(status, `${label} completed.`);
+        raw.classList.remove("hidden");
+        raw.textContent = JSON.stringify(d, null, 2);
       } catch (err) {
-        resEl.classList.add("hidden");
+        raw.classList.add("hidden");
         setStatus(status, err.message, true);
       } finally {
-        btn.disabled = false;
+        btns.forEach((b) => (b.disabled = false));
       }
-    });
+    }
+    document.getElementById("feedBtn").addEventListener("click", () => runOps("/feed", () => ({ fetch_symbol: document.getElementById("opsSymbol").value.trim(), lookback_days: Number(document.getElementById("opsDays").value) }), "Ingesting market feed"));
+    document.getElementById("trainBtn").addEventListener("click", () => runOps("/train", () => ({ symbol: document.getElementById("opsSymbol").value.trim(), horizon: 1, force: false }), "Running drift check & training"));
+    document.getElementById("rbBtn").addEventListener("click", () => runOps("/rollback", () => ({ symbol: document.getElementById("opsSymbol").value.trim(), horizon: 1 }), "Rolling back model"));
+
+    // Auto-load Reliance prediction & charts on page open
+    document.getElementById("predictForm").requestSubmit();
   </script>
 </body>
 </html>
