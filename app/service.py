@@ -435,9 +435,9 @@ class EngineService:
         candle_spec = self.build_chart_spec(symbol=symbol, timeframe=timeframe, horizon=horizon, kind="candlestick")
         aa = self.reconcile_adaptive_alpha(symbol=symbol, horizon=horizon, timeframe=timeframe)
 
-        acc_rows = [["Date", "Rolling Accuracy %", "Cumulative Accuracy %", "50% Baseline"]]
-        ret_rows = [["Date", "Engine Return %", "Buy & Hold %"]]
-        rmse_rows = [["Date", "Rolling RMSE (bps)"]]
+        acc_rows = [["Date", "Rolling %", "Cumulative %", "50% Base"]]
+        ret_rows = [["Date", "Engine %", "Buy & Hold"]]
+        rmse_rows = [["Date", "RMSE (bps)"]]
         for pt in prog["progression"]:
             acc_rows.append([pt["ts"], pt["rolling_accuracy_pct"], pt["cumulative_accuracy_pct"], 50.0])
             ret_rows.append([pt["ts"], pt["strategy_return_pct"], pt["benchmark_return_pct"]])
@@ -453,24 +453,24 @@ class EngineService:
                 "candlestick": candle_spec,
                 "accuracy": {
                     "type": "line",
-                    "title": f"{symbol} ({timeframe}) · Engine Accuracy Improvement",
-                    "subtitle": "Expanding-window directional accuracy (%) vs 50% baseline",
+                    "title": f"{symbol} · Accuracy Improvement",
+                    "subtitle": "Expanding directional accuracy (%) vs 50% baseline",
                     "source": "Real market data walk-forward evaluation",
-                    "dashed": ["50% Baseline"],
+                    "dashed": ["50% Base"],
                     "data": acc_rows,
                 },
                 "returns": {
                     "type": "line",
-                    "title": f"{symbol} ({timeframe}) · Cumulative Return vs Benchmark (%)",
+                    "title": f"{symbol} · Return vs Benchmark (%)",
                     "subtitle": "Out-of-sample expanding model vs Buy & Hold",
                     "source": "Real market data walk-forward evaluation",
-                    "dashed": ["Buy & Hold %"],
+                    "dashed": ["Buy & Hold"],
                     "data": ret_rows,
                 },
                 "rmse": {
                     "type": "line",
-                    "title": f"{symbol} ({timeframe}) · Prediction Error (Rolling RMSE bps)",
-                    "subtitle": "Lower is better as training sample grows",
+                    "title": f"{symbol} · Prediction Error (RMSE)",
+                    "subtitle": "Rolling RMSE (bps) as training sample grows",
                     "source": "Real market data walk-forward evaluation",
                     "data": rmse_rows,
                 },
