@@ -107,13 +107,10 @@ def test_algo_account_and_execute_decision_dry_run(tmp_path: Path) -> None:
         assert acc.json()["funds"]["equity"]["available_margin"] == 125000.0
         assert acc.json()["algo_live_trading"] is False
 
-    # Either produces a valid DRY_RUN order or cleanly rejects HOLD
+    # Either produces a valid DRY_RUN order or SKIPPED_HOLD (200)
     exec_res = client.post(
         "/algo/execute-decision",
         json={"symbol": "ALGO_SYM", "capital_inr": 100000.0, "horizon": 5, "dry_run": True},
     )
-    assert exec_res.status_code in (200, 400)
-    if exec_res.status_code == 200:
-        assert exec_res.json()["order"]["mode"] == "DRY_RUN"
-    else:
-        assert "HOLD" in exec_res.json()["detail"]
+    assert exec_res.status_code == 200
+    assert exec_res.json()["order"]["mode"] in ("DRY_RUN", "SKIPPED_HOLD")

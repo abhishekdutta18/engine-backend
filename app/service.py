@@ -690,7 +690,9 @@ class EngineService:
         return {"symbol": req.symbol, "horizon": req.horizon, **consensus, "errors": errors}
 
     def record_paper_trade(self, req: PaperTradeRequest) -> dict[str, Any]:
-        """Record a triggered decision in the Paper Trade Journal."""
+        """Record a triggered directional decision in the Paper Trade Journal."""
+        if req.action.strip().upper() == "HOLD":
+            raise ValueError("Cannot log HOLD decision to Paper Journal; only directional signals allowed")
         return self.storage.log_paper_trade(
             symbol=req.symbol,
             timeframe=req.timeframe,
@@ -709,7 +711,7 @@ class EngineService:
         """Return paper trades and realized hit-rate summary."""
         trades = self.storage.list_paper_trades(status=status, limit=limit)
         closed = [t for t in trades if t["status"] in ("TARGET_HIT", "SL_HIT", "CLOSED")]
-        hits = [t for t in closed if float(t.get("realized_return_pct") or 0.0) > 0.0]
+        hits = [t for t in closed if t["status"] == "TARGET_HIT"]
         sl_hits = [t for t in closed if t["status"] == "SL_HIT"]
         open_count = sum(1 for t in trades if t["status"] == "OPEN")
         win_rate = round((len(hits) / len(closed)) * 100.0, 2) if closed else 0.0
@@ -766,23 +768,23 @@ class EngineService:
                 lo = float(bar["low"])
                 if is_long:
                     if lo <= sl:
-                        ret_pct = ((sl / entry) - 1.0) * 100.0
+                        ret_pct = -abs(((sl / entry) - 1.0) * 100.0)
                         if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
                             reconciled += 1
                         break
                     if hi >= tgt:
-                        ret_pct = ((tgt / entry) - 1.0) * 100.0
+                        ret_pct = abs(((tgt / entry) - 1.0) * 100.0)
                         if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
                             reconciled += 1
                         break
                 else:
                     if hi >= sl:
-                        ret_pct = ((entry - sl) / entry) * 100.0
+                        ret_pct = -abs(((sl - entry) / entry) * 100.0)
                         if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
                             reconciled += 1
                         break
                     if lo <= tgt:
-                        ret_pct = ((entry - tgt) / entry) * 100.0
+                        ret_pct = abs(((entry - tgt) / entry) * 100.0)
                         if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
                             reconciled += 1
                         break
@@ -803,7 +805,7 @@ class EngineService:
                 errors[key] = str(exc)
                 return default
 
-        return {
+        res = {
             "algo_live_trading": self.settings.algo_live_trading,
             "max_order_value_inr": self.settings.algo_max_order_value_inr,
             "upstox_configured": self.settings.upstox_access_token is not None,
@@ -813,6 +815,12 @@ class EngineService:
             "orders": _safe("orders", upstox.fetch_order_book, []),
             "errors": errors,
         }
+        if errors and any("401" in v for v in errors.values()):
+            res["auth_note"] = (
+                "Current Upstox token is a Market-Data/Analytics token (valid for quotes, option chains, and WebSocket ticks). "
+                "Upstox portfolio/margin & live order endpoints require a daily interactive OAuth trading token."
+            )
+        return res
 
     def _estimate_order_value(
         self, instrument_token: str, quantity: int, order_type: str, price: float, trigger_price: float
@@ -920,6 +928,15 @@ class EngineService:
         )
         action = str(dec.get("action", "HOLD"))
         if action == "HOLD":
+            if req.dry_run:
+                return {
+                    "decision": dec,
+                    "order": {
+                        "mode": "SKIPPED_HOLD",
+                        "executed": False,
+                        "reason": f"Decision for {req.symbol} is HOLD; no order generated",
+                    },
+                }
             raise ValueError(f"Decision for {req.symbol} is HOLD; no order generated")
 
         tx_type = "BUY" if action in ("STRONG BUY", "BUY") else "SELL"

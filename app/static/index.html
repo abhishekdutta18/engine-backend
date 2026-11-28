@@ -141,7 +141,7 @@
     .nav-tabs {
       display: flex;
       flex-wrap: wrap;
-      gap: 20px;
+      gap: 14px;
       border-bottom: 1px solid var(--rule);
       margin: 10px 0 20px;
     }
@@ -152,8 +152,9 @@
       border-bottom: 2px solid transparent;
       margin-bottom: -1px;
       font-family: var(--sans);
-      font-size: 0.9rem;
+      font-size: 0.82rem;
       font-weight: 600;
+      white-space: nowrap;
       color: var(--ink-3);
       cursor: pointer;
     }
@@ -527,7 +528,9 @@
       <div id="predStatus" class="banner hidden"></div>
       <div id="predResults" class="hidden">
         <div id="decisionBanner" class="decision-box"></div>
-        <div id="confluenceBox" class="banner hidden" style="margin-bottom:12px;"></div>
+        <div id="confluenceBox" class="banner hidden" style="margin-bottom:8px;"></div>
+        <div id="tickTapeBox" class="banner hidden" style="margin-bottom:8px;"></div>
+        <div id="journalLogBox" class="banner hidden" style="margin-bottom:12px;"></div>
         <div class="kpi-strip" id="predKpis"></div>
         <div class="charts-grid">
           <div id="bpCandleWrap"></div>
@@ -1049,6 +1052,9 @@
         const act = dec.action || "HOLD";
         const actCls = act.includes("BUY") ? "buy" : (act.includes("SELL") || act === "REDUCE" ? "sell" : "");
         document.getElementById("confluenceBox").classList.add("hidden");
+        document.getElementById("tickTapeBox").classList.add("hidden");
+        document.getElementById("journalLogBox").classList.add("hidden");
+        const isHold = act === "HOLD";
         document.getElementById("decisionBanner").innerHTML = `
           <div>
             <span class="decision-action ${actCls}">${act}</span>
@@ -1063,7 +1069,7 @@
             <span>R:R: <strong>${dec.risk_reward ?? "-"}x</strong></span>
             <button type="button" class="btn-secondary" id="confluenceBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Multi-TF Confluence</button>
             <button type="button" class="btn-secondary" id="loadTicksBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Live Ticks</button>
-            <button type="button" class="btn-primary" id="logTradeBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Log to Journal</button>
+            <button type="button" class="btn-primary" id="logTradeBtn" ${isHold ? "disabled title='Only directional signals (BUY/SELL) can be logged'" : ""} style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Log to Journal</button>
           </div>
         `;
         document.getElementById("confluenceBtn").addEventListener("click", async () => {
@@ -1084,7 +1090,7 @@
           }
         });
         document.getElementById("loadTicksBtn").addEventListener("click", async () => {
-          const box = document.getElementById("confluenceBox");
+          const box = document.getElementById("tickTapeBox");
           setStatus(box, `Fetching tick-level feed for ${sym}...`);
           try {
             const tr = await fetch(apiUrl(`/ticks?symbol=${encodeURIComponent(sym)}&limit=10`));
@@ -1102,7 +1108,7 @@
           }
         });
         document.getElementById("logTradeBtn").addEventListener("click", async () => {
-          const box = document.getElementById("confluenceBox");
+          const box = document.getElementById("journalLogBox");
           try {
             const jr = await fetch(apiUrl("/journal/trade"), {
               method: "POST",
@@ -1527,7 +1533,9 @@
         document.getElementById("algoOrdersTable").innerHTML =
           `<thead><tr><th>Order ID</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Type</th><th>Status</th></tr></thead><tbody>${orows || '<tr><td colspan="6">No orders placed today.</td></tr>'}</tbody>`;
         const errs = Object.entries(d.errors || {});
-        if (errs.length) {
+        if (d.auth_note) {
+          setStatus(status, d.auth_note, true);
+        } else if (errs.length) {
           setStatus(status, `Upstox account warnings: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
         } else {
           status.classList.add("hidden");
@@ -1560,7 +1568,11 @@
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        setStatus(status, `${d.order?.mode || "OK"}: ${d.order?.payload?.transaction_type} ${d.order?.payload?.quantity} × ${d.order?.payload?.instrument_token} (Est ₹${d.order?.estimated_value_inr})`);
+        if (d.order?.mode === "SKIPPED_HOLD") {
+          setStatus(status, d.order.reason || "Decision is HOLD; no order generated.");
+        } else {
+          setStatus(status, `${d.order?.mode || "OK"}: ${d.order?.payload?.transaction_type} ${d.order?.payload?.quantity} × ${d.order?.payload?.instrument_token} (Est ₹${d.order?.estimated_value_inr})`);
+        }
         raw.classList.remove("hidden");
         raw.textContent = JSON.stringify(d, null, 2);
       } catch (err) {
@@ -1582,7 +1594,11 @@
         const res = await fetch(apiUrl(path), { method: "POST", headers: headers(), body: JSON.stringify(bodyFn()) });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        setStatus(status, `${label} completed.`);
+        if (d.status === "skipped_no_drift") {
+          setStatus(status, "Skipped: no statistical drift detected (model already up to date).");
+        } else {
+          setStatus(status, `${label} completed.`);
+        }
         raw.classList.remove("hidden");
         raw.textContent = JSON.stringify(d, null, 2);
       } catch (err) {
