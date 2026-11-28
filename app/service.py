@@ -25,7 +25,9 @@ from app.models.timesfm_forecaster import TimesFMForecaster
 from app.models.volatility import estimate_conditional_volatility
 from app.portfolio.optimizer import optimize_portfolio
 from app.schemas import (
+    AlgoOrderRequest,
     ConfluenceRequest,
+    ExecuteDecisionRequest,
     FeedBatchRequest,
     OptimizeRequest,
     PaperTradeRequest,
@@ -793,3 +795,156 @@ class EngineService:
         journal = self.get_paper_journal()
         journal["reconciled_now"] = reconciled
         return journal
+
+    def get_algo_account(self) -> dict[str, Any]:
+        """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
+        upstox = self.feed_router.upstox
+        errors: dict[str, str] = {}
+
+        def _safe(key: str, fn: Any, default: Any) -> Any:
+            try:
+                return fn()
+            except Exception as exc:
+                errors[key] = str(exc)
+                return default
+
+        return {
+            "algo_live_trading": self.settings.algo_live_trading,
+            "max_order_value_inr": self.settings.algo_max_order_value_inr,
+            "upstox_configured": self.settings.upstox_access_token is not None,
+            "funds": _safe("funds", upstox.fetch_funds_and_margin, {}),
+            "positions": _safe("positions", upstox.fetch_positions, []),
+            "holdings": _safe("holdings", upstox.fetch_holdings, []),
+            "orders": _safe("orders", upstox.fetch_order_book, []),
+            "errors": errors,
+        }
+
+    def _estimate_order_value(
+        self, instrument_token: str, quantity: int, order_type: str, price: float, trigger_price: float
+    ) -> float:
+        """Fail-closed order value estimator using limit/trigger price or live/stored reference close."""
+        if order_type in ("LIMIT", "SL") and price > 0:
+            return float(price * quantity)
+
+        ref_price = 0.0
+        df = self.storage.load_bars(instrument_token, limit=1)
+        if not df.empty:
+            ref_price = float(df["close"].iloc[-1])
+        elif self.settings.upstox_access_token:
+            try:
+                quotes = self.feed_router.upstox.fetch_market_quote([instrument_token])
+                for q in quotes.values():
+                    lp = float(q.get("last_price") or (q.get("ohlc") or {}).get("close") or 0.0)
+                    if lp > 0:
+                        ref_price = lp
+                        break
+            except Exception:
+                ref_price = 0.0
+
+        if ref_price <= 0 and order_type == "SL-M" and trigger_price > 0:
+            ref_price = float(trigger_price)
+        if ref_price <= 0:
+            raise ValueError(f"Cannot verify order value: no reference price available for {instrument_token}")
+        return float(ref_price * quantity)
+
+    def place_algo_order(self, req: AlgoOrderRequest) -> dict[str, Any]:
+        """Validate, risk-cap, and dry-run or execute an Upstox V3 order."""
+        token = req.instrument_token.strip()
+        if not token:
+            raise ValueError("instrument_token must not be empty")
+        if req.disclosed_quantity > req.quantity:
+            raise ValueError("disclosed_quantity cannot exceed quantity")
+        if req.order_type in ("MARKET", "SL-M") and req.price > 0:
+            raise ValueError(f"price must be 0 for {req.order_type} orders")
+        if req.order_type in ("LIMIT", "SL") and req.price <= 0:
+            raise ValueError(f"price > 0 is required for {req.order_type} orders")
+        if req.order_type in ("SL", "SL-M") and req.trigger_price <= 0:
+            raise ValueError(f"trigger_price > 0 is required for {req.order_type} orders")
+
+        est_value = self._estimate_order_value(
+            token, req.quantity, req.order_type, req.price, req.trigger_price
+        )
+        if est_value > self.settings.algo_max_order_value_inr:
+            raise ValueError(
+                f"Estimated order value ₹{est_value:,.2f} exceeds ALGO_MAX_ORDER_VALUE_INR (₹{self.settings.algo_max_order_value_inr:,.2f})"
+            )
+
+        payload = {
+            "quantity": int(req.quantity),
+            "product": req.product,
+            "validity": req.validity,
+            "price": float(req.price),
+            "tag": req.tag,
+            "instrument_token": token,
+            "order_type": req.order_type,
+            "transaction_type": req.transaction_type,
+            "disclosed_quantity": int(req.disclosed_quantity),
+            "trigger_price": float(req.trigger_price),
+            "is_amo": bool(req.is_amo),
+            "slice": bool(req.slice_order),
+        }
+
+        if req.dry_run:
+            return {
+                "mode": "DRY_RUN",
+                "executed": False,
+                "algo_live_trading": self.settings.algo_live_trading,
+                "estimated_value_inr": round(est_value, 2),
+                "payload": payload,
+            }
+
+        if not self.settings.algo_live_trading or not req.confirm_live:
+            raise ValueError("Live trading blocked: requires ALGO_LIVE_TRADING=true and confirm_live=true")
+
+        broker_resp = self.feed_router.upstox.place_order_v3(payload)
+        return {
+            "mode": "LIVE",
+            "executed": True,
+            "estimated_value_inr": round(est_value, 2),
+            "payload": payload,
+            "broker_response": broker_resp,
+        }
+
+    def cancel_algo_order(self, order_id: str, confirm_live: bool = False) -> dict[str, Any]:
+        """Cancel an open Upstox V3 order when live trading kill-switch is enabled."""
+        if not self.settings.algo_live_trading or not confirm_live:
+            raise ValueError("Live order cancellation blocked: requires ALGO_LIVE_TRADING=true and confirm_live=true")
+        return self.feed_router.upstox.cancel_order_v3(order_id)
+
+    def execute_decision_order(self, req: ExecuteDecisionRequest) -> dict[str, Any]:
+        """Convert a Decision Engine signal into an auto-sized Upstox V3 order (dry-run by default)."""
+        dec = self.make_decision(
+            symbol=req.symbol, horizon=req.horizon, timeframe=req.timeframe, include_fno=True
+        )
+        action = str(dec.get("action", "HOLD"))
+        if action == "HOLD":
+            raise ValueError(f"Decision for {req.symbol} is HOLD; no order generated")
+
+        tx_type = "BUY" if action in ("STRONG BUY", "BUY") else "SELL"
+        entry = float(dec.get("entry_price") or 0.0)
+        if entry <= 0:
+            raise ValueError(f"Invalid entry_price for {req.symbol}")
+
+        size_pct = float(dec.get("position_size_pct") or 0.0)
+        if tx_type == "SELL" and size_pct <= 0:
+            size_pct = 10.0
+
+        alloc_inr = min(req.capital_inr * (size_pct / 100.0), self.settings.algo_max_order_value_inr)
+        qty = int(alloc_inr // entry)
+        if qty < 1:
+            raise ValueError(
+                f"Computed quantity < 1 share (alloc ₹{alloc_inr:,.2f} < entry ₹{entry:,.2f})"
+            )
+
+        order_req = AlgoOrderRequest(
+            instrument_token=req.symbol,
+            transaction_type=tx_type,
+            quantity=qty,
+            order_type=req.order_type,
+            product=req.product,
+            price=entry if req.order_type == "LIMIT" else 0.0,
+            dry_run=req.dry_run,
+            confirm_live=req.confirm_live,
+        )
+        order_res = self.place_algo_order(order_req)
+        return {"decision": dec, "order": order_res}

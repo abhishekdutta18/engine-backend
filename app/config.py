@@ -29,6 +29,8 @@ class Settings:
     max_position_weight: float
     transaction_cost_bps: float
     slippage_bps: float
+    algo_live_trading: bool = False
+    algo_max_order_value_inr: float = 100000.0
 
 
 def load_settings() -> Settings:
@@ -62,4 +64,6 @@ def load_settings() -> Settings:
         max_position_weight=float(os.getenv("MAX_POSITION_WEIGHT", "0.35")),
         transaction_cost_bps=float(os.getenv("TRANSACTION_COST_BPS", "10.0")),
         slippage_bps=float(os.getenv("SLIPPAGE_BPS", "5.0")),
+        algo_live_trading=os.getenv("ALGO_LIVE_TRADING", "false").lower() in {"1", "true", "yes"},
+        algo_max_order_value_inr=float(os.getenv("ALGO_MAX_ORDER_VALUE_INR", "100000.0")),
     )

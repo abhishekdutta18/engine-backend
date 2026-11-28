@@ -18,6 +18,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 UPSTOX_V3_BASE = "https://api.upstox.com/v3"
+UPSTOX_HFT_V3_BASE = "https://api-hft.upstox.com/v3"
 
 
 class UpstoxFeedClient:
@@ -133,6 +134,51 @@ class UpstoxFeedClient:
         resp = requests.get(url, headers=self._headers(require_auth=True), params=params, timeout=self.timeout)
         resp.raise_for_status()
         return resp.json().get("data", {})
+
+    def fetch_funds_and_margin(self, segment: str | None = None) -> dict[str, Any]:
+        """Fetch available funds and margin from Upstox V2."""
+        url = "https://api.upstox.com/v2/user/get-funds-and-margin"
+        params = {"segment": segment} if segment else None
+        resp = requests.get(url, headers=self._headers(require_auth=True), params=params, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json().get("data", {})
+
+    def fetch_positions(self) -> list[dict[str, Any]]:
+        """Fetch short-term open positions from Upstox V2."""
+        url = "https://api.upstox.com/v2/portfolio/short-term-positions"
+        resp = requests.get(url, headers=self._headers(require_auth=True), timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json().get("data", []) or []
+
+    def fetch_holdings(self) -> list[dict[str, Any]]:
+        """Fetch long-term DEMAT holdings from Upstox V2."""
+        url = "https://api.upstox.com/v2/portfolio/long-term-holdings"
+        resp = requests.get(url, headers=self._headers(require_auth=True), timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json().get("data", []) or []
+
+    def fetch_order_book(self) -> list[dict[str, Any]]:
+        """Fetch today's order book from Upstox V2."""
+        url = "https://api.upstox.com/v2/order/retrieve-all"
+        resp = requests.get(url, headers=self._headers(require_auth=True), timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json().get("data", []) or []
+
+    def place_order_v3(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Place an order via Upstox V3 HFT order endpoint."""
+        url = f"{UPSTOX_HFT_V3_BASE}/order/place"
+        resp = requests.post(url, headers=self._headers(require_auth=True), json=payload, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def cancel_order_v3(self, order_id: str) -> dict[str, Any]:
+        """Cancel an open/pending order via Upstox V3 HFT cancel endpoint."""
+        url = f"{UPSTOX_HFT_V3_BASE}/order/cancel"
+        resp = requests.delete(
+            url, headers=self._headers(require_auth=True), params={"order_id": order_id}, timeout=self.timeout
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def fetch_option_expiries(self, instrument_key: str) -> list[str]:
         """Fetch sorted option expiry dates for an underlying from Upstox v2/option/contract."""

@@ -495,6 +495,7 @@
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="fno">F&amp;O Option Chain</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="algo">Algo Trading</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="ops">Feed &amp; Train</button>
     </nav>
 
@@ -739,6 +740,50 @@
       <div class="table-wrap"><table id="journalTable"></table></div>
     </section>
 
+    <!-- ALGO TRADING TAB -->
+    <section id="tab-algo" class="panel hidden">
+      <div class="section-head" style="margin-top:0;">
+        <h3>Upstox V3 Algo Execution &amp; Account</h3>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <span class="badge" id="algoKillBadge">Kill-Switch: Checking...</span>
+          <button type="button" class="btn-secondary" id="refreshAlgoBtn">Refresh Account</button>
+        </div>
+      </div>
+      <div id="algoStatus" class="banner hidden"></div>
+      <div class="kpi-strip" id="algoKpis"></div>
+      <form id="algoDecForm" class="control-bar" style="margin-top:12px;">
+        <div>
+          <label for="algoSymbol">Instrument</label>
+          <input type="text" id="algoSymbol" value="NSE_EQ|INE090A01021" required />
+        </div>
+        <div>
+          <label for="algoCapital">Capital (₹)</label>
+          <input type="number" id="algoCapital" value="50000" min="500" step="500" required />
+        </div>
+        <div>
+          <label for="algoTf">Timeframe</label>
+          <select id="algoTf">
+            <option value="1h" selected>1 Hour</option>
+            <option value="15m">15 Min</option>
+            <option value="1d">1 Day</option>
+          </select>
+        </div>
+        <div>
+          <label for="algoProduct">Product</label>
+          <select id="algoProduct">
+            <option value="I" selected>Intraday (I)</option>
+            <option value="D">Delivery (D)</option>
+          </select>
+        </div>
+        <div>
+          <label><input type="checkbox" id="algoDryRun" checked /> Dry-Run (Safe)</label>
+          <button type="submit" class="btn-primary" id="algoExecBtn" style="width:100%; margin-top:4px;">Execute Decision</button>
+        </div>
+      </form>
+      <div class="table-wrap"><table id="algoOrdersTable"></table></div>
+      <pre id="algoRaw" class="hidden"></pre>
+    </section>
+
     <!-- OPS TAB -->
     <section id="tab-ops" class="panel hidden">
       <form id="opsForm" class="control-bar">
@@ -823,10 +868,11 @@
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
         const target = btn.dataset.tab;
-        ["predict", "screen", "journal", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
+        ["predict", "screen", "journal", "perf", "backtest", "optimize", "fno", "algo", "ops"].forEach((t) => {
           document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
         });
         if (target === "journal") loadJournal();
+        if (target === "algo") loadAlgoAccount();
       });
     });
 
@@ -1398,6 +1444,73 @@
         renderJournal(d);
       } catch (err) {
         setStatus(status, err.message, true);
+      }
+    });
+
+    // Upstox Algo Trading
+    async function loadAlgoAccount() {
+      const status = document.getElementById("algoStatus");
+      const badge = document.getElementById("algoKillBadge");
+      try {
+        const res = await fetch(apiUrl("/algo/account"));
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        badge.textContent = d.algo_live_trading ? "LIVE TRADING ENABLED" : "DRY-RUN ONLY (SAFE)";
+        badge.style.color = d.algo_live_trading ? "var(--down)" : "var(--up)";
+        const eq = (d.funds || {}).equity || {};
+        document.getElementById("algoKpis").innerHTML = [
+          ["Available Margin", `₹${Number(eq.available_margin || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`, "up"],
+          ["Used Margin", `₹${Number(eq.used_margin || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`, ""],
+          ["Open Positions", (d.positions || []).length, ""],
+          ["Holdings", (d.holdings || []).length, ""],
+          ["Orders Today", (d.orders || []).length, ""],
+        ]
+          .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+          .join("");
+        const orows = (d.orders || []).map((o) => `<tr>
+          <td>${o.order_id || "-"}</td><td>${o.tradingsymbol || o.instrument_token || "-"}</td>
+          <td>${o.transaction_type || "-"}</td><td>${o.quantity ?? "-"}</td>
+          <td>${o.order_type || "-"}</td><td>${o.status || "-"}</td>
+        </tr>`).join("");
+        document.getElementById("algoOrdersTable").innerHTML =
+          `<thead><tr><th>Order ID</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Type</th><th>Status</th></tr></thead><tbody>${orows || '<tr><td colspan="6">No orders placed today.</td></tr>'}</tbody>`;
+        status.classList.add("hidden");
+      } catch (err) {
+        setStatus(status, err.message, true);
+      }
+    }
+    document.getElementById("refreshAlgoBtn").addEventListener("click", loadAlgoAccount);
+    document.getElementById("algoDecForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("algoExecBtn");
+      const status = document.getElementById("algoStatus");
+      const raw = document.getElementById("algoRaw");
+      const dryRun = document.getElementById("algoDryRun").checked;
+      btn.disabled = true;
+      setStatus(status, dryRun ? "Simulating V3 order from Decision Engine..." : "Sending LIVE Upstox V3 order...");
+      try {
+        const res = await fetch(apiUrl("/algo/execute-decision"), {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            symbol: document.getElementById("algoSymbol").value.trim(),
+            capital_inr: Number(document.getElementById("algoCapital").value),
+            timeframe: document.getElementById("algoTf").value,
+            product: document.getElementById("algoProduct").value,
+            dry_run: dryRun,
+            confirm_live: !dryRun,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        setStatus(status, `${d.order?.mode || "OK"}: ${d.order?.payload?.transaction_type} ${d.order?.payload?.quantity} × ${d.order?.payload?.instrument_token} (Est ₹${d.order?.estimated_value_inr})`);
+        raw.classList.remove("hidden");
+        raw.textContent = JSON.stringify(d, null, 2);
+      } catch (err) {
+        raw.classList.add("hidden");
+        setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
       }
     });
 

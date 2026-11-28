@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import AsyncIterator, Union
 
 import numpy as np
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,9 +19,11 @@ from app.data.instruments import InstrumentCatalog
 from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
 from app.schemas import (
+    AlgoOrderRequest,
     BacktestRequest,
     ConfluenceRequest,
     DecisionRequest,
+    ExecuteDecisionRequest,
     FeedBatchRequest,
     LegacyPredictRequest,
     OptimizeRequest,
@@ -292,6 +295,48 @@ def list_journal_trades(status: str | None = None, limit: int = 100) -> dict[str
 def reconcile_journal(req: ReconcileJournalRequest) -> dict[str, object]:
     """Reconcile open paper trades against latest market bars for Target/SL hits."""
     return get_service().reconcile_paper_trades(symbol=req.symbol)
+
+
+@app.get("/algo/account")
+def algo_account() -> dict[str, object]:
+    """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
+    return get_service().get_algo_account()
+
+
+@app.post("/algo/order")
+def algo_place_order(req: AlgoOrderRequest) -> dict[str, object]:
+    """Dry-run or execute an Upstox V3 order (requires ALGO_LIVE_TRADING=true and confirm_live=true for live)."""
+    try:
+        return get_service().place_algo_order(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Upstream Upstox order API error") from exc
+
+
+@app.delete("/algo/order/{order_id}")
+def algo_cancel_order(order_id: str, confirm_live: bool = False) -> dict[str, object]:
+    """Cancel an open Upstox V3 order."""
+    clean_id = order_id.strip()
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="order_id must not be empty")
+    try:
+        return get_service().cancel_algo_order(order_id=clean_id, confirm_live=confirm_live)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Upstream Upstox cancel API error") from exc
+
+
+@app.post("/algo/execute-decision")
+def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
+    """Auto-size and dry-run/place an Upstox V3 order from the Decision Engine."""
+    try:
+        return get_service().execute_decision_order(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Upstream Upstox order API error") from exc
 
 
 @app.post("/optimize")

@@ -153,6 +153,38 @@ class ReconcileJournalRequest(BaseModel):
     symbol: str | None = None
 
 
+class AlgoOrderRequest(BaseModel):
+    """Upstox V3 algo order placement request with mandatory dry-run safety default."""
+
+    instrument_token: str = Field(..., min_length=1)
+    transaction_type: str = Field(..., pattern="^(BUY|SELL)$")
+    quantity: int = Field(..., ge=1, le=100000)
+    order_type: str = Field(default="MARKET", pattern="^(MARKET|LIMIT|SL|SL-M)$")
+    product: str = Field(default="I", pattern="^(I|D)$")
+    validity: str = Field(default="DAY", pattern="^(DAY|IOC)$")
+    price: float = Field(default=0.0, ge=0.0)
+    trigger_price: float = Field(default=0.0, ge=0.0)
+    disclosed_quantity: int = Field(default=0, ge=0)
+    is_amo: bool = False
+    slice_order: bool = True
+    tag: str = Field(default="blogspro_quant", max_length=40)
+    dry_run: bool = True
+    confirm_live: bool = False
+
+
+class ExecuteDecisionRequest(BaseModel):
+    """Auto-size and place/preview an Upstox V3 order from the quantitative Decision Engine."""
+
+    symbol: str = Field(..., min_length=1)
+    capital_inr: float = Field(..., gt=0, le=50000000)
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    product: str = Field(default="I", pattern="^(I|D)$")
+    order_type: str = Field(default="MARKET", pattern="^(MARKET|LIMIT)$")
+    dry_run: bool = True
+    confirm_live: bool = False
+
+
 class PredictResponse(BaseModel):
     """Unified prediction response preserving mean and variance fields."""
 
