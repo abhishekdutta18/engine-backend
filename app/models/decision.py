@@ -18,8 +18,11 @@ def evaluate_decision(
     cost_bps: float = 15.0,
     max_weight: float = 0.35,
     max_cvar_95: float = 0.12,
+    pcr_oi: float | None = None,
+    max_pain: float | None = None,
+    atm_implied_move_pct: float | None = None,
 ) -> dict[str, Any]:
-    """Convert predictive mean, variance, and tail risk into an actionable trade decision."""
+    """Convert predictive mean, variance, tail risk, and F&O sentiment into an actionable trade decision."""
     var = max(float(variance), 1e-10)
     std = float(np.sqrt(var))
     z_score = float(mean / std)
@@ -68,9 +71,46 @@ def evaluate_decision(
     reward = max(abs(target_price - entry), 1e-6)
     risk_reward = float(reward / risk)
 
-    confidence_pct = int(np.clip(abs(z_score) * 100.0, 5.0, 95.0))
+    confidence_adj = 0.0
+    fno_context: dict[str, Any] | None = None
+    if pcr_oi is not None or max_pain is not None or atm_implied_move_pct is not None:
+        fno_context = {
+            "pcr_oi": round(float(pcr_oi), 3) if pcr_oi is not None else None,
+            "max_pain": round(float(max_pain), 2) if max_pain is not None else None,
+            "atm_implied_move_pct": round(float(atm_implied_move_pct) * 100.0, 2)
+            if atm_implied_move_pct is not None
+            else None,
+        }
+        if pcr_oi is not None:
+            if pcr_oi >= 1.25:
+                if action in ("STRONG BUY", "BUY"):
+                    confidence_adj += 8.0
+                    rationale.append(f"F&O confirmation: Put-heavy PCR ({pcr_oi:.2f}) supports upside")
+                elif action in ("SELL", "REDUCE"):
+                    confidence_adj -= 5.0
+                    rationale.append(f"F&O divergence: High PCR ({pcr_oi:.2f}) indicates put support")
+            elif pcr_oi <= 0.70:
+                if action in ("STRONG BUY", "BUY"):
+                    confidence_adj -= 10.0
+                    pos_weight = float(pos_weight * 0.75)
+                    rationale.append(f"F&O caution: Call-heavy PCR ({pcr_oi:.2f}) caps upside; size -25%")
+                elif action in ("SELL", "REDUCE"):
+                    confidence_adj += 8.0
+                    rationale.append(f"F&O confirmation: Call-heavy PCR ({pcr_oi:.2f}) reinforces downside")
+        if max_pain is not None and entry > 0:
+            mp_dist = (entry - float(max_pain)) / entry
+            if action in ("STRONG BUY", "BUY") and mp_dist > 0.02:
+                rationale.append(f"F&O magnet: Spot is +{mp_dist*100:.1f}% above Max Pain ({max_pain:.0f})")
+            elif action in ("STRONG BUY", "BUY") and mp_dist < -0.02:
+                rationale.append(f"F&O magnet: Max Pain ({max_pain:.0f}) sits +{-mp_dist*100:.1f}% above spot")
+        if atm_implied_move_pct is not None and atm_implied_move_pct > 0 and abs(mean) < 0.25 * atm_implied_move_pct:
+            rationale.append(
+                f"Expected move ({abs(mean)*100:.2f}%) is muted vs ATM implied move (±{atm_implied_move_pct*100:.2f}%)"
+            )
 
-    return {
+    confidence_pct = int(np.clip(abs(z_score) * 100.0 + confidence_adj, 5.0, 95.0))
+
+    result = {
         "action": action,
         "confidence_pct": confidence_pct,
         "z_score": round(z_score, 3),
@@ -82,3 +122,6 @@ def evaluate_decision(
         "cost_bps": float(cost_bps),
         "rationale": rationale,
     }
+    if fno_context is not None:
+        result["fno_context"] = fno_context
+    return result

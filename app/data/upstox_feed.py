@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import time
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote
 
@@ -32,6 +34,58 @@ class UpstoxFeedClient:
         elif require_auth:
             raise RuntimeError("UPSTOX_ACCESS_TOKEN is required for authenticated Upstox endpoints")
         return headers
+
+    def inspect_token_status(self, warn_hours: float = 2.0) -> dict[str, Any]:
+        """Decode Upstox JWT exp claim locally without exposing the raw token."""
+        if not self.access_token:
+            return {
+                "configured": False,
+                "expired": True,
+                "expiring_soon": False,
+                "expires_at_utc": None,
+                "hours_remaining": 0.0,
+            }
+        parts = self.access_token.split(".")
+        if len(parts) < 2:
+            return {
+                "configured": True,
+                "expired": False,
+                "expiring_soon": False,
+                "expires_at_utc": None,
+                "hours_remaining": None,
+            }
+        try:
+            b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(b64).decode("utf-8"))
+            exp = payload.get("exp")
+            if exp is None:
+                return {
+                    "configured": True,
+                    "expired": False,
+                    "expiring_soon": False,
+                    "expires_at_utc": None,
+                    "hours_remaining": None,
+                }
+            exp_ts = float(exp)
+            now_ts = time.time()
+            rem_sec = exp_ts - now_ts
+            rem_hrs = round(rem_sec / 3600.0, 2)
+            exp_iso = datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat()
+            return {
+                "configured": True,
+                "expired": rem_sec <= 0,
+                "expiring_soon": 0 < rem_sec <= warn_hours * 3600.0,
+                "expires_at_utc": exp_iso,
+                "hours_remaining": rem_hrs,
+            }
+        except Exception:
+            return {
+                "configured": True,
+                "expired": False,
+                "expiring_soon": False,
+                "expires_at_utc": None,
+                "hours_remaining": None,
+            }
 
     def fetch_historical_candles(
         self,

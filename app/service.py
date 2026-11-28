@@ -9,7 +9,11 @@ import pandas as pd
 
 from app.backtest.walk_forward import compute_accuracy_progression, run_walk_forward_backtest
 from app.config import Settings, load_settings
-from app.data.features import build_stationary_features, detect_corporate_action_jumps
+from app.data.features import (
+    build_stationary_features,
+    compute_beta_residual_returns,
+    detect_corporate_action_jumps,
+)
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
@@ -20,7 +24,7 @@ from app.models.stationarity import check_stationarity, detect_drift
 from app.models.timesfm_forecaster import TimesFMForecaster
 from app.models.volatility import estimate_conditional_volatility
 from app.portfolio.optimizer import optimize_portfolio
-from app.schemas import FeedBatchRequest, OptimizeRequest, StockPredictRequest
+from app.schemas import FeedBatchRequest, OptimizeRequest, ScreenRequest, StockPredictRequest
 from app.storage import StorageManager
 
 
@@ -148,6 +152,22 @@ class EngineService:
         if len(train_df) < 30:
             raise ValueError(f"Insufficient training observations for {symbol} ({len(train_df)} < 30)")
 
+        beta_residualized = False
+        bench_sym = "NSE_INDEX|Nifty 50"
+        if horizon == 1 and symbol != bench_sym:
+            bench_df = self.storage.load_bars(self._storage_symbol(bench_sym, timeframe))
+            if len(bench_df) >= 65:
+                bench_ret = pd.Series(
+                    np.log(bench_df["close"].astype(float)).diff().to_numpy(),
+                    index=bench_df["ts"].astype(str),
+                )
+                asset_t = pd.Series(train_df["target_return"].to_numpy(dtype=float), index=train_df["ts"].astype(str))
+                resid = compute_beta_residual_returns(asset_t, bench_ret, window=60).dropna()
+                if len(resid) >= 30:
+                    train_df = train_df[train_df["ts"].astype(str).isin(resid.index)].copy()
+                    train_df["target_return"] = train_df["ts"].astype(str).map(resid)
+                    beta_residualized = True
+
         returns = train_df["ret_1d"].to_numpy(dtype=float)
         mid = len(returns) // 2
         drift_info = detect_drift(
@@ -174,6 +194,7 @@ class EngineService:
         challenger = BayesianReturnModel()
         metrics = challenger.fit(fit_slice)
         metrics["drift"] = drift_info
+        metrics["beta_residualized"] = beta_residualized
 
         activate = True
         status = "trained"
@@ -491,6 +512,33 @@ class EngineService:
             },
         }
 
+    def _default_watchlist(self) -> list[str]:
+        if self.settings.upstox_ws_instruments:
+            return list(self.settings.upstox_ws_instruments)
+        return [
+            "NSE_INDEX|Nifty 50",
+            "NSE_EQ|INE002A01018",
+            "NSE_EQ|INE040A01034",
+            "NSE_EQ|INE467B01029",
+            "NSE_EQ|INE009A01021",
+            "NSE_EQ|INE090A01021",
+            "NSE_EQ|INE062A01020",
+        ]
+
+    def _fetch_fno_context(self, symbol: str) -> dict[str, Any] | None:
+        """Best-effort live F&O option chain summary for decision confirmation."""
+        if not self.settings.upstox_access_token:
+            return None
+        try:
+            chain = self.get_option_chain(symbol, window_strikes=5)
+            return {
+                "pcr_oi": chain.get("pcr_oi"),
+                "max_pain": chain.get("max_pain"),
+                "atm_implied_move_pct": chain.get("atm_implied_move_pct"),
+            }
+        except Exception:
+            return None
+
     def make_decision(
         self,
         symbol: str,
@@ -499,13 +547,15 @@ class EngineService:
         cost_bps: float = 15.0,
         max_weight: float = 0.35,
         max_cvar_95: float = 0.12,
+        include_fno: bool = True,
     ) -> dict[str, Any]:
-        """Run full ensemble prediction and return risk-gated trade decision."""
+        """Run full ensemble prediction and return risk-gated trade decision with optional F&O confirmation."""
         pred = self.predict_stock(
             StockPredictRequest(symbol=symbol, horizon=horizon, timeframe=timeframe, use_timesfm=True)
         )
         last_close = float((pred.get("forecast_band") or {}).get("last_close") or 0.0)
         aa = (pred.get("components") or {}).get("adaptive_alpha") or {}
+        fno_ctx = self._fetch_fno_context(symbol) if include_fno else None
         dec = evaluate_decision(
             mean=pred["mean"],
             variance=pred["variance"],
@@ -517,5 +567,109 @@ class EngineService:
             cost_bps=cost_bps,
             max_weight=max_weight,
             max_cvar_95=max_cvar_95,
+            pcr_oi=fno_ctx.get("pcr_oi") if fno_ctx else None,
+            max_pain=fno_ctx.get("max_pain") if fno_ctx else None,
+            atm_implied_move_pct=fno_ctx.get("atm_implied_move_pct") if fno_ctx else None,
         )
         return {"symbol": symbol, "horizon": horizon, "timeframe": timeframe, **dec}
+
+    def sync_watchlist(
+        self,
+        symbols: list[str] | None = None,
+        horizon: int = 1,
+        timeframe: str = "1d",
+        lookback_days: int = 30,
+    ) -> dict[str, Any]:
+        """Fetch latest bars, reconcile Adaptive Alpha, and drift-retrain watchlist symbols."""
+        targets = symbols or self._default_watchlist()
+        synced: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        for sym in targets:
+            try:
+                df, src = self.feed_router.fetch_bars(sym, lookback_days=lookback_days, timeframe=timeframe)
+                store_sym = self._storage_symbol(sym, timeframe)
+                upserted = self.storage.upsert_bars(store_sym, df, source=src)
+                aa = self.reconcile_adaptive_alpha(sym, horizon=horizon, timeframe=timeframe)
+                pending = self.storage.pending_buffer_count(store_sym)
+                trained_status = None
+                if pending >= self.settings.buffer_train_threshold:
+                    try:
+                        res = self.train_symbol(sym, horizon=horizon, force=False, timeframe=timeframe)
+                        trained_status = res.get("status")
+                    except ValueError:
+                        pass
+                synced[sym] = {
+                    "source": src,
+                    "upserted": upserted,
+                    "reconciled_now": aa.get("reconciled_now", 0),
+                    "var_scale": aa.get("var_scale", 1.0),
+                    "trained_status": trained_status,
+                }
+            except Exception as exc:
+                errors[sym] = str(exc)
+        return {"timeframe": timeframe, "horizon": horizon, "synced": synced, "errors": errors}
+
+    def screen_universe(self, req: ScreenRequest) -> dict[str, Any]:
+        """Rank watchlist or custom symbols by SNR, actionable decision, and risk/reward."""
+        targets = req.symbols or self._default_watchlist()
+        rows: list[dict[str, Any]] = []
+        errors: dict[str, str] = {}
+        action_rank = {"STRONG BUY": 4, "BUY": 3, "SELL": 2, "REDUCE": 1, "HOLD": 0}
+
+        for sym in targets:
+            try:
+                pred = self.predict_stock(
+                    StockPredictRequest(
+                        symbol=sym,
+                        horizon=req.horizon,
+                        timeframe=req.timeframe,
+                        include_attributions=False,
+                        use_timesfm=True,
+                    )
+                )
+                last_close = float((pred.get("forecast_band") or {}).get("last_close") or 0.0)
+                aa = (pred.get("components") or {}).get("adaptive_alpha") or {}
+                fno_ctx = self._fetch_fno_context(sym) if req.include_fno else None
+                dec = evaluate_decision(
+                    mean=pred["mean"],
+                    variance=pred["variance"],
+                    last_close=last_close,
+                    var_95=pred["var_95"],
+                    cvar_95=pred["cvar_95"],
+                    is_stationary=bool((pred.get("stationarity") or {}).get("is_stationary", True)),
+                    var_scale=float(aa.get("var_scale", 1.0)),
+                    cost_bps=self.settings.transaction_cost_bps + self.settings.slippage_bps,
+                    max_weight=self.settings.max_position_weight,
+                    pcr_oi=fno_ctx.get("pcr_oi") if fno_ctx else None,
+                    max_pain=fno_ctx.get("max_pain") if fno_ctx else None,
+                    atm_implied_move_pct=fno_ctx.get("atm_implied_move_pct") if fno_ctx else None,
+                )
+                rows.append(
+                    {
+                        "symbol": sym,
+                        "action": dec["action"],
+                        "confidence_pct": dec["confidence_pct"],
+                        "z_score": dec["z_score"],
+                        "expected_return_pct": round(float(pred["mean"]) * 100.0, 2),
+                        "position_size_pct": dec["position_size_pct"],
+                        "entry_price": dec["entry_price"],
+                        "stop_loss": dec["stop_loss"],
+                        "target_price": dec["target_price"],
+                        "risk_reward": dec["risk_reward"],
+                        "cvar_95_pct": round(float(pred["cvar_95"]) * 100.0, 2),
+                    }
+                )
+            except Exception as exc:
+                errors[sym] = str(exc)
+
+        rows.sort(
+            key=lambda r: (action_rank.get(r["action"], 0), abs(r["z_score"]), r["confidence_pct"]),
+            reverse=True,
+        )
+        return {
+            "horizon": req.horizon,
+            "timeframe": req.timeframe,
+            "scanned": len(targets),
+            "results": rows[: req.top_n],
+            "errors": errors,
+        }

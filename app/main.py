@@ -25,7 +25,9 @@ from app.schemas import (
     OptimizeRequest,
     PredictResponse,
     RollbackRequest,
+    ScreenRequest,
     StockPredictRequest,
+    SyncRequest,
     TrainRequest,
 )
 from app.service import EngineService
@@ -157,15 +159,23 @@ def performance(symbol: str = "NSE_EQ|INE002A01018", horizon: int = 1, timeframe
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/token-status")
+def token_status() -> dict[str, object]:
+    """Return Upstox JWT expiry status without exposing the token."""
+    return get_service().feed_router.upstox.inspect_token_status()
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     """Detailed runtime capability status."""
     svc = get_service()
+    tok = svc.feed_router.upstox.inspect_token_status()
     return {
         "status": "ok",
         "timesfm_enabled": svc.settings.enable_timesfm,
         "upstox_configured": svc.settings.upstox_access_token is not None,
         "upstox_ws_enabled": svc.settings.enable_upstox_ws,
+        "upstox_token_status": tok,
         "cpu_threads": svc.settings.cpu_threads,
     }
 
@@ -225,7 +235,31 @@ def decision(req: DecisionRequest) -> dict[str, object]:
             cost_bps=req.cost_bps,
             max_weight=req.max_weight,
             max_cvar_95=req.max_cvar_95,
+            include_fno=req.include_fno,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/sync")
+def sync_watchlist(req: SyncRequest) -> dict[str, object]:
+    """Sync watchlist market bars, reconcile Adaptive Alpha, and run drift-checked retraining."""
+    try:
+        return get_service().sync_watchlist(
+            symbols=req.symbols,
+            horizon=req.horizon,
+            timeframe=req.timeframe,
+            lookback_days=req.lookback_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/screen")
+def screen_universe(req: ScreenRequest) -> dict[str, object]:
+    """Screen and rank watchlist or custom symbols by quantitative SNR and risk/reward."""
+    try:
+        return get_service().screen_universe(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

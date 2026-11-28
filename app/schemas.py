@@ -99,6 +99,26 @@ class DecisionRequest(BaseModel):
     cost_bps: float = Field(default=15.0, ge=0, le=200)
     max_weight: float = Field(default=0.35, gt=0, le=1.0)
     max_cvar_95: float = Field(default=0.12, gt=0, le=1.0)
+    include_fno: bool = True
+
+
+class SyncRequest(BaseModel):
+    """Watchlist market sync and Adaptive Alpha reconciliation request."""
+
+    symbols: list[str] | None = None
+    horizon: int = Field(default=1, ge=1, le=20)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    lookback_days: int = Field(default=30, ge=5, le=3650)
+
+
+class ScreenRequest(BaseModel):
+    """Multi-stock universe screener request."""
+
+    symbols: list[str] | None = None
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    top_n: int = Field(default=10, ge=1, le=50)
+    include_fno: bool = False
 
 
 class PredictResponse(BaseModel):

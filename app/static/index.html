@@ -458,6 +458,7 @@
       </div>
       <div class="status-strip">
         <span class="badge"><span class="dot" id="healthDot"></span><span id="healthText">Connecting...</span></span>
+        <span class="badge" id="tokenStatusBadge">Token: Checking...</span>
         <span class="badge" id="instCountPill">Loading catalog...</span>
       </div>
     </header>
@@ -488,6 +489,7 @@
 
     <nav class="nav-tabs" role="tablist">
       <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Forecast &amp; OHLC</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="screen">Universe Screener</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
@@ -694,6 +696,33 @@
       </div>
     </section>
 
+    <!-- SCREENER TAB -->
+    <section id="tab-screen" class="panel hidden">
+      <form id="screenForm" class="control-bar">
+        <div style="grid-column: span 2;">
+          <label for="screenSymbols">Watchlist (comma-separated, blank = default NSE universe)</label>
+          <input type="text" id="screenSymbols" placeholder="Leave blank for default Nifty 50 + NSE watchlist" />
+        </div>
+        <div>
+          <label for="screenHorizon">Horizon</label>
+          <input type="number" id="screenHorizon" value="5" min="1" max="64" required />
+        </div>
+        <div>
+          <label for="screenTf">Timeframe</label>
+          <select id="screenTf">
+            <option value="1d" selected>1 Day</option>
+            <option value="1h">1 Hour</option>
+            <option value="15m">15 Min</option>
+          </select>
+        </div>
+        <div><button type="submit" class="btn-primary" id="screenBtn" style="width:100%;">Scan Universe</button></div>
+      </form>
+      <div id="screenStatus" class="banner hidden"></div>
+      <div id="screenResults" class="hidden">
+        <div class="table-wrap"><table id="screenTable"></table></div>
+      </div>
+    </section>
+
     <!-- OPS TAB -->
     <section id="tab-ops" class="panel hidden">
       <form id="opsForm" class="control-bar">
@@ -739,19 +768,36 @@
       if (isErr) el.classList.add("error");
     };
 
-    // Health check
+    // Health check & Upstox Token Expiry Monitor
     (async () => {
       const dot = document.getElementById("healthDot");
       const txt = document.getElementById("healthText");
+      const tokEl = document.getElementById("tokenStatusBadge");
       try {
         const r = await fetch(apiUrl("/health"));
         const d = await r.json();
         if (!r.ok) throw new Error();
         dot.className = "dot ok";
         txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"}`;
+        const ts = d.upstox_token_status || {};
+        if (!ts.configured || ts.expired) {
+          tokEl.textContent = "Upstox Token: EXPIRED";
+          tokEl.style.color = "var(--down)";
+          tokEl.style.borderColor = "var(--down)";
+        } else if (ts.expiring_soon) {
+          tokEl.textContent = `Token Expiring (${ts.hours_remaining}h left)`;
+          tokEl.style.color = "#b45309";
+          tokEl.style.borderColor = "#b45309";
+        } else if (ts.hours_remaining != null) {
+          tokEl.textContent = `Token Valid (${ts.hours_remaining}h left)`;
+          tokEl.style.color = "var(--up)";
+        } else {
+          tokEl.textContent = "Token: Active";
+        }
       } catch {
         dot.className = "dot err";
         txt.textContent = "OFFLINE";
+        tokEl.textContent = "Token: Unknown";
       }
     })();
 
@@ -761,7 +807,7 @@
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
         const target = btn.dataset.tab;
-        ["predict", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
+        ["predict", "screen", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
           document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
         });
       });
@@ -1174,6 +1220,60 @@
         }).join("");
         document.getElementById("fnoTable").innerHTML =
           `<thead><tr><th>CE OI</th><th>CE IV</th><th>CE Δ</th><th>CE LTP</th><th style="text-align:center;">Strike</th><th>PE LTP</th><th>PE Δ</th><th>PE IV</th><th>PE OI</th></tr></thead><tbody>${rows}</tbody>`;
+      } catch (err) {
+        resEl.classList.add("hidden");
+        setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Universe Screener
+    document.getElementById("screenForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("screenBtn");
+      const status = document.getElementById("screenStatus");
+      const resEl = document.getElementById("screenResults");
+      btn.disabled = true;
+      setStatus(status, "Scanning universe with BayesianRidge + GARCH + TimesFM 2.5...");
+      try {
+        const rawSyms = document.getElementById("screenSymbols").value.trim();
+        const symbols = rawSyms ? rawSyms.split(",").map((s) => s.trim()).filter(Boolean) : null;
+        const payload = {
+          symbols,
+          horizon: Number(document.getElementById("screenHorizon").value),
+          timeframe: document.getElementById("screenTf").value,
+          top_n: 20,
+        };
+        const res = await fetch(apiUrl("/screen"), { method: "POST", headers: headers(), body: JSON.stringify(payload) });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        status.classList.add("hidden");
+        resEl.classList.remove("hidden");
+        const rows = (d.results || []).map((r) => {
+          const actCls = r.action.includes("BUY") ? "up" : (r.action.includes("SELL") || r.action === "REDUCE" ? "down" : "");
+          return `<tr style="cursor:pointer;" data-sym="${r.symbol}">
+            <td><strong>${r.symbol}</strong></td>
+            <td class="${actCls}"><strong>${r.action}</strong></td>
+            <td>${r.confidence_pct}%</td>
+            <td>${r.z_score.toFixed(2)}</td>
+            <td class="${r.expected_return_pct >= 0 ? "up" : "down"}">${r.expected_return_pct >= 0 ? "+" : ""}${r.expected_return_pct.toFixed(2)}%</td>
+            <td>${r.position_size_pct.toFixed(1)}%</td>
+            <td>${r.entry_price.toFixed(2)}</td>
+            <td>${r.stop_loss.toFixed(2)}</td>
+            <td>${r.target_price.toFixed(2)}</td>
+            <td>${r.risk_reward.toFixed(2)}x</td>
+          </tr>`;
+        }).join("");
+        document.getElementById("screenTable").innerHTML =
+          `<thead><tr><th>Symbol</th><th>Action</th><th>Conf</th><th>Z-Score</th><th>Exp Ret</th><th>Kelly %</th><th>Entry</th><th>Stop</th><th>Target</th><th>R:R</th></tr></thead><tbody>${rows}</tbody>`;
+        document.querySelectorAll("#screenTable tbody tr").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            setActiveSymbol(tr.dataset.sym);
+            document.querySelector('.tab-btn[data-tab="predict"]').click();
+            document.getElementById("predictForm").requestSubmit();
+          });
+        });
       } catch (err) {
         resEl.classList.add("hidden");
         setStatus(status, err.message, true);
