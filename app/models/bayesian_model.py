@@ -86,11 +86,12 @@ class BayesianReturnModel:
         if not self.is_fitted:
             raise RuntimeError("BayesianReturnModel must be fitted before prediction")
 
+        bounds = getattr(self, "feature_bounds_", {})
         vals = []
         for col in self.feature_names:
             v = float(row[col])
-            if col in self.feature_bounds_:
-                lo, hi = self.feature_bounds_[col]
+            if col in bounds:
+                lo, hi = bounds[col]
                 v = float(np.clip(v, lo, hi))
             vals.append(v)
         x_vec = np.array([vals], dtype=float)
