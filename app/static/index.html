@@ -459,8 +459,8 @@
       </div>
       <div class="status-strip">
         <span class="badge"><span class="dot" id="healthDot"></span><span id="healthText">Connecting...</span></span>
-        <span class="badge" id="tokenStatusBadge">Token: Checking...</span>
-        <span class="badge" id="instCountPill">Loading catalog...</span>
+        <span class="badge" id="tokenStatusBadge" style="display:none;"></span>
+        <span class="badge" id="instCountPill" style="display:none;"></span>
       </div>
     </header>
 
@@ -489,15 +489,10 @@
     </div>
 
     <nav class="nav-tabs" role="tablist">
-      <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Forecast &amp; OHLC</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="screen">Universe Screener</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="journal">Paper Journal</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="fno">F&amp;O Option Chain</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="algo">Algo Trading</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="ops">Feed &amp; Train</button>
+      <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Analyze &amp; Decide</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="screen">Screener &amp; Journal</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Performance &amp; Backtest</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="portfolio">Portfolio, F&amp;O &amp; Algo</button>
     </nav>
 
     <!-- PREDICT TAB -->
@@ -847,18 +842,17 @@
         if (tfmEl) tfmEl.textContent = `TimesFM 2.5: ${d.timesfm_enabled ? "ON" : "OFF"}`;
         const ts = d.upstox_token_status || {};
         if (!ts.configured || ts.expired) {
+          tokEl.style.display = "inline-flex";
           tokEl.textContent = "Upstox Token: EXPIRED";
           tokEl.style.color = "var(--down)";
           tokEl.style.borderColor = "var(--down)";
         } else if (ts.expiring_soon) {
+          tokEl.style.display = "inline-flex";
           tokEl.textContent = `Token Expiring (${ts.hours_remaining}h left)`;
           tokEl.style.color = "#b45309";
           tokEl.style.borderColor = "#b45309";
-        } else if (ts.hours_remaining != null) {
-          tokEl.textContent = `Token Valid (${ts.hours_remaining}h left)`;
-          tokEl.style.color = "var(--up)";
         } else {
-          tokEl.textContent = "Token: Active";
+          tokEl.style.display = "none";
         }
       } catch {
         dot.className = "dot err";
@@ -867,17 +861,23 @@
       }
     })();
 
-    // Tabs
+    // Tabs (4 simplified views)
+    const TAB_GROUPS = {
+      predict: ["predict"],
+      screen: ["screen", "journal"],
+      perf: ["perf", "backtest", "ops"],
+      portfolio: ["optimize", "fno", "algo"],
+    };
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
-        const target = btn.dataset.tab;
+        const activePanels = new Set(TAB_GROUPS[btn.dataset.tab] || [btn.dataset.tab]);
         ["predict", "screen", "journal", "perf", "backtest", "optimize", "fno", "algo", "ops"].forEach((t) => {
-          document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
+          document.getElementById(`tab-${t}`).classList.toggle("hidden", !activePanels.has(t));
         });
-        if (target === "journal") loadJournal();
-        if (target === "algo") loadAlgoAccount();
+        if (btn.dataset.tab === "screen") loadJournal();
+        if (btn.dataset.tab === "portfolio") loadAlgoAccount();
       });
     });
 
