@@ -77,6 +77,7 @@ class RollbackRequest(BaseModel):
 
     symbol: str = Field(..., min_length=1)
     horizon: int = Field(default=1, ge=1, le=20)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
 
 
 class BacktestRequest(BaseModel):

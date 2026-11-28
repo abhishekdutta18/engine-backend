@@ -471,7 +471,7 @@
         <option value="FO">F&amp;O Futures</option>
       </select>
       <input type="text" id="instSearch" placeholder="Search 23,000+ NSE/BSE stocks, indices, or futures (e.g. RELIANCE, SBIN, NIFTY)..." autocomplete="off" />
-      <span class="badge" style="background:var(--paper);">TimesFM 2.5: ALWAYS ON</span>
+      <span class="badge" id="timesfmBadge" style="background:var(--paper);">TimesFM 2.5: Checking...</span>
       <div id="instDropdown" class="search-results hidden"></div>
     </div>
 
@@ -822,7 +822,7 @@
     }
 
     const headers = () => ({ "Content-Type": "application/json" });
-    const pct = (v) => `${(v * 100).toFixed(2)}%`;
+    const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? "-" : `${(Number(v) * 100).toFixed(2)}%`);
     const setStatus = (el, msg, isErr = false) => {
       el.textContent = msg;
       el.classList.remove("hidden", "error");
@@ -840,6 +840,8 @@
         if (!r.ok) throw new Error();
         dot.className = "dot ok";
         txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"}`;
+        const tfmEl = document.getElementById("timesfmBadge");
+        if (tfmEl) tfmEl.textContent = `TimesFM 2.5: ${d.timesfm_enabled ? "ON" : "OFF"}`;
         const ts = d.upstox_token_status || {};
         if (!ts.configured || ts.expired) {
           tokEl.textContent = "Upstox Token: EXPIRED";
@@ -882,6 +884,9 @@
       document.getElementById("perfSymbol").value = sym;
       document.getElementById("btSymbol").value = sym;
       document.getElementById("opsSymbol").value = sym;
+      const algoEl = document.getElementById("algoSymbol");
+      if (algoEl) algoEl.value = sym;
+      document.getElementById("instSearch").value = "";
       document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.sym === sym));
     }
 
@@ -1057,6 +1062,7 @@
             <span>Target: <strong>${dec.target_price ?? "-"}</strong></span>
             <span>R:R: <strong>${dec.risk_reward ?? "-"}x</strong></span>
             <button type="button" class="btn-secondary" id="confluenceBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Multi-TF Confluence</button>
+            <button type="button" class="btn-secondary" id="loadTicksBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Live Ticks</button>
             <button type="button" class="btn-primary" id="logTradeBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Log to Journal</button>
           </div>
         `;
@@ -1073,6 +1079,24 @@
             if (!cr.ok) throw new Error(cd.detail || `HTTP ${cr.status}`);
             const tfs = Object.entries(cd.timeframes || {}).map(([k, v]) => `${k}: ${v.action} (z=${v.z_score})`).join(" | ");
             setStatus(box, `Consensus: ${cd.consensus_action} (Conf ${cd.consensus_confidence_pct}%, Align ${cd.alignment_pct}%, z=${cd.consensus_z_score}) — ${tfs}`);
+          } catch (err) {
+            setStatus(box, err.message, true);
+          }
+        });
+        document.getElementById("loadTicksBtn").addEventListener("click", async () => {
+          const box = document.getElementById("confluenceBox");
+          setStatus(box, `Fetching tick-level feed for ${sym}...`);
+          try {
+            const tr = await fetch(apiUrl(`/ticks?symbol=${encodeURIComponent(sym)}&limit=10`));
+            const td = await tr.json();
+            if (!tr.ok) throw new Error(td.detail || `HTTP ${tr.status}`);
+            const list = (td.ticks || {})[sym] || [];
+            if (!list.length) {
+              setStatus(box, `No live ticks buffered yet for ${sym}.`);
+            } else {
+              const latest = list[0];
+              setStatus(box, `Tick Tape (${list.length} buffered) · Latest LTP: ${latest.ltp} · LTQ: ${latest.ltq} · VTT: ${latest.vtt ?? "-"} · OI: ${latest.oi} · ${latest.ts}`);
+            }
           } catch (err) {
             setStatus(box, err.message, true);
           }
@@ -1117,8 +1141,16 @@
           .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
 
+        const candleWrap = document.getElementById("bpCandleWrap");
+        candleWrap.innerHTML = "";
         if (bpRenderChart && cRes.ok) {
-          document.getElementById("bpCandleWrap").innerHTML = bpRenderChart(await cRes.json(), { theme: "light" });
+          try {
+            candleWrap.innerHTML = bpRenderChart(await cRes.json(), { theme: "light" });
+          } catch (chartErr) {
+            candleWrap.innerHTML = `<div class="banner error">Chart render error: ${chartErr.message}</div>`;
+          }
+        } else if (!cRes.ok) {
+          candleWrap.innerHTML = `<div class="banner error">Candlestick chart unavailable (HTTP ${cRes.status})</div>`;
         }
         const histPts = (d.history_series || []).map((p) => ({ ts: p.ts, y: p.close }));
         const fb = d.forecast_band;
@@ -1157,7 +1189,12 @@
         const res = await fetch(apiUrl(`/performance?symbol=${encodeURIComponent(sym)}&horizon=${h}&timeframe=${encodeURIComponent(tf)}`));
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        status.classList.add("hidden");
+        const errs = Object.entries(d.errors || {});
+        if (errs.length) {
+          setStatus(status, `Partial errors: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
+        } else {
+          status.classList.add("hidden");
+        }
         resEl.classList.remove("hidden");
         const sign = d.accuracy_delta_pct >= 0 ? "+" : "";
         document.getElementById("perfKpis").innerHTML = [
@@ -1257,7 +1294,12 @@
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        status.classList.add("hidden");
+        const errs = Object.entries(d.errors || {});
+        if (errs.length) {
+          setStatus(status, `Partial errors: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
+        } else {
+          status.classList.add("hidden");
+        }
         resEl.classList.remove("hidden");
         document.getElementById("optKpis").innerHTML = [
           ["Total Allocation", pct(d.total_allocation), ""],
@@ -1305,7 +1347,12 @@
         const res = await fetch(apiUrl(`/fno/chain?${q}`));
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        status.classList.add("hidden");
+        const errs = Object.entries(d.errors || {});
+        if (errs.length) {
+          setStatus(status, `Partial errors: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
+        } else {
+          status.classList.add("hidden");
+        }
         resEl.classList.remove("hidden");
         if (d.available_expiries?.length) {
           expSel.innerHTML = d.available_expiries.map((x) => `<option value="${x}" ${x === d.expiry ? "selected" : ""}>${x}</option>`).join("");
@@ -1357,7 +1404,12 @@
         const res = await fetch(apiUrl("/screen"), { method: "POST", headers: headers(), body: JSON.stringify(payload) });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        status.classList.add("hidden");
+        const errs = Object.entries(d.errors || {});
+        if (errs.length) {
+          setStatus(status, `Partial errors: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
+        } else {
+          status.classList.add("hidden");
+        }
         resEl.classList.remove("hidden");
         const rows = (d.results || []).map((r) => {
           const actCls = r.action.includes("BUY") ? "up" : (r.action.includes("SELL") || r.action === "REDUCE" ? "down" : "");
@@ -1474,7 +1526,12 @@
         </tr>`).join("");
         document.getElementById("algoOrdersTable").innerHTML =
           `<thead><tr><th>Order ID</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Type</th><th>Status</th></tr></thead><tbody>${orows || '<tr><td colspan="6">No orders placed today.</td></tr>'}</tbody>`;
-        status.classList.add("hidden");
+        const errs = Object.entries(d.errors || {});
+        if (errs.length) {
+          setStatus(status, `Upstox account warnings: ${errs.map(([k, v]) => `${k}: ${v}`).join(" | ")}`, true);
+        } else {
+          status.classList.add("hidden");
+        }
       } catch (err) {
         setStatus(status, err.message, true);
       }

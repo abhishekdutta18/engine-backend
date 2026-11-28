@@ -37,20 +37,20 @@ def evaluate_decision(
     elif mean > cost_rate and z_score >= 0.20 and cvar_95 <= max_cvar_95:
         action = "BUY"
         rationale.append(f"Positive net edge +{net_edge*100:.2f}% above {cost_bps:.0f} bps cost (z={z_score:.2f})")
-    elif mean < -cost_rate and z_score <= -0.45:
+    elif mean < -cost_rate and z_score <= -0.45 and cvar_95 <= max_cvar_95:
         action = "SELL"
         rationale.append(f"Downside drift {mean*100:.2f}% exceeds cost band (z={z_score:.2f})")
-    elif mean < -cost_rate and z_score <= -0.20:
+    elif mean < -cost_rate and z_score <= -0.20 and cvar_95 <= max_cvar_95:
         action = "REDUCE"
         rationale.append(f"Negative net edge {mean*100:.2f}% (z={z_score:.2f})")
     else:
         action = "HOLD"
-        if cvar_95 > max_cvar_95 and mean > cost_rate:
+        if cvar_95 > max_cvar_95 and abs(mean) > cost_rate:
             rationale.append(f"Tail risk CVaR 95% ({cvar_95*100:.2f}%) exceeds {max_cvar_95*100:.1f}% cap")
         else:
             rationale.append(f"Signal (z={z_score:.2f}) within {cost_bps:.0f} bps cost/noise band")
 
-    # Fractional (Half) Kelly position sizing, penalized by AA var_scale and non-stationarity
+    # Fractional (Half) Kelly long position sizing, penalized by AA var_scale & non-stationarity
     if action in ("STRONG BUY", "BUY"):
         raw_kelly = 0.5 * (mean / var)
         penalty = (1.0 / max(float(var_scale), 1.0)) * (1.0 if is_stationary else 0.5)
@@ -62,13 +62,20 @@ def evaluate_decision(
     else:
         pos_weight = 0.0
 
-    # Risk brackets
+    # Directional risk brackets: SL below entry for long/neutral, above entry for short
     entry = float(last_close)
-    stop_loss = float(entry * np.exp(-1.5 * std))
+    is_short = action in ("SELL", "REDUCE") or (action == "HOLD" and mean < 0)
     target_move = max(abs(mean), 2.0 * std)
-    target_price = float(entry * np.exp(target_move)) if mean >= 0 else float(entry * np.exp(-target_move))
-    risk = max(entry - stop_loss, 1e-6)
-    reward = max(abs(target_price - entry), 1e-6)
+    if is_short:
+        stop_loss = float(entry * np.exp(1.5 * std))
+        target_price = float(entry * np.exp(-target_move))
+        risk = max(stop_loss - entry, 1e-6)
+        reward = max(entry - target_price, 1e-6)
+    else:
+        stop_loss = float(entry * np.exp(-1.5 * std))
+        target_price = float(entry * np.exp(target_move))
+        risk = max(entry - stop_loss, 1e-6)
+        reward = max(target_price - entry, 1e-6)
     risk_reward = float(reward / risk)
 
     confidence_adj = 0.0
@@ -170,9 +177,16 @@ def combine_timeframe_decisions(
     aligned = max(bull_votes, bear_votes) if consensus_action != "HOLD" else (n_tfs - bull_votes - bear_votes)
     alignment_pct = int(round((max(aligned, 0) / n_tfs) * 100.0))
     confidence_pct = int(np.clip(abs(consensus_z) * 100.0 + (alignment_pct * 0.15), 5.0, 95.0))
-    consensus_size = round(weighted_size / max(total_w, 1e-9), 2) if consensus_action in ("STRONG BUY", "BUY") else 0.0
+    consensus_size = round(weighted_size / max(total_w, 1e-9), 2) if consensus_action != "HOLD" else 0.0
 
-    anchor = per_tf.get("1d") or next(iter(per_tf.values()))
+    # Pick anchor timeframe matching consensus direction so SL/Target agree with consensus_action
+    if consensus_action in ("STRONG BUY", "BUY"):
+        matching = [d for d in per_tf.values() if str(d.get("action")) in ("STRONG BUY", "BUY")]
+    elif consensus_action in ("SELL", "REDUCE"):
+        matching = [d for d in per_tf.values() if str(d.get("action")) in ("SELL", "REDUCE")]
+    else:
+        matching = []
+    anchor = matching[-1] if matching else (per_tf.get("1d") or next(iter(per_tf.values())))
     rationale = [
         f"Multi-TF weighted z-score: {consensus_z:+.3f} across {', '.join(per_tf.keys())}",
         f"Alignment: {bull_votes} bullish / {bear_votes} bearish / {n_tfs - bull_votes - bear_votes} neutral ({alignment_pct}%)",

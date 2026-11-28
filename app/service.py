@@ -11,10 +11,10 @@ from app.backtest.walk_forward import compute_accuracy_progression, run_walk_for
 from app.config import Settings, load_settings
 from app.data.features import (
     build_stationary_features,
-    compute_beta_residual_returns,
     detect_corporate_action_jumps,
 )
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
+from app.data.upstox_feed import UpstoxTickAggregator
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
 from app.models.decision import combine_timeframe_decisions, evaluate_decision
@@ -44,6 +44,7 @@ class EngineService:
         self.settings = settings or load_settings()
         self.storage = StorageManager(self.settings.db_path)
         self.feed_router = MarketFeedRouter(upstox_token=self.settings.upstox_access_token)
+        self.tick_aggregator = UpstoxTickAggregator()
         self.auto_corrector = AutoCorrector()
         self.timesfm = TimesFMForecaster(
             enabled=self.settings.enable_timesfm,
@@ -161,22 +162,6 @@ class EngineService:
         if len(train_df) < 30:
             raise ValueError(f"Insufficient training observations for {symbol} ({len(train_df)} < 30)")
 
-        beta_residualized = False
-        bench_sym = "NSE_INDEX|Nifty 50"
-        if horizon == 1 and symbol != bench_sym:
-            bench_df = self.storage.load_bars(self._storage_symbol(bench_sym, timeframe))
-            if len(bench_df) >= 65:
-                bench_ret = pd.Series(
-                    np.log(bench_df["close"].astype(float)).diff().to_numpy(),
-                    index=bench_df["ts"].astype(str),
-                )
-                asset_t = pd.Series(train_df["target_return"].to_numpy(dtype=float), index=train_df["ts"].astype(str))
-                resid = compute_beta_residual_returns(asset_t, bench_ret, window=60).dropna()
-                if len(resid) >= 30:
-                    train_df = train_df[train_df["ts"].astype(str).isin(resid.index)].copy()
-                    train_df["target_return"] = train_df["ts"].astype(str).map(resid)
-                    beta_residualized = True
-
         returns = train_df["ret_1d"].to_numpy(dtype=float)
         mid = len(returns) // 2
         drift_info = detect_drift(
@@ -203,7 +188,6 @@ class EngineService:
         challenger = BayesianReturnModel()
         metrics = challenger.fit(fit_slice)
         metrics["drift"] = drift_info
-        metrics["beta_residualized"] = beta_residualized
 
         activate = True
         status = "trained"
@@ -231,9 +215,9 @@ class EngineService:
         self.storage.log_drift(store_sym, drift_info["psi"], drift_info["ks_pvalue"], activate)
         return {"status": status, "timeframe": timeframe, "drift": drift_info, "metrics": metrics}
 
-    def rollback(self, symbol: str, horizon: int = 1) -> dict[str, Any]:
-        """Roll back to the previous model artifact for (symbol, horizon)."""
-        return self.storage.rollback_model(symbol, horizon)
+    def rollback(self, symbol: str, horizon: int = 1, timeframe: str = "1d") -> dict[str, Any]:
+        """Roll back to the previous model artifact for (symbol, horizon, timeframe)."""
+        return self.storage.rollback_model(self._storage_symbol(symbol, timeframe), horizon)
 
     def predict_stock(self, req: StockPredictRequest) -> dict[str, Any]:
         """Predict mean, variance, tail risk, multi-step time-band path, and attributions."""
@@ -244,12 +228,12 @@ class EngineService:
             raise ValueError(f"Insufficient OHLCV history for {req.symbol} ({req.timeframe})")
 
         latest_ts = str(feat_df.iloc[-1]["ts"])
-        use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
+        use_tfm = self.settings.enable_timesfm and (True if req.use_timesfm is None else req.use_timesfm)
         if req.include_attributions:
             cached = self.storage.get_forecast_cache(store_sym, req.horizon, latest_ts)
             if cached is not None and "decision" in cached:
                 cached_has_tfm = "timesfm" in (cached.get("components") or {})
-                if not use_tfm or cached_has_tfm:
+                if cached_has_tfm == use_tfm:
                     return cached
 
         loaded = self.storage.load_latest_model(store_sym, req.horizon)
@@ -465,7 +449,9 @@ class EngineService:
         expiries = self.feed_router.upstox.fetch_option_expiries(underlying)
         if not expiries:
             raise ValueError(f"No option contracts found for {underlying}")
-        target_expiry = expiry if expiry in expiries else expiries[0]
+        if expiry is not None and expiry not in expiries:
+            raise ValueError(f"Expiry {expiry} not available for {underlying}; available: {expiries[:5]}")
+        target_expiry = expiry if expiry else expiries[0]
         raw_chain = self.feed_router.upstox.fetch_option_chain(underlying, target_expiry)
         analytics = analyze_option_chain(raw_chain, window_strikes=window_strikes)
         analytics["underlying"] = underlying
@@ -723,7 +709,7 @@ class EngineService:
         """Return paper trades and realized hit-rate summary."""
         trades = self.storage.list_paper_trades(status=status, limit=limit)
         closed = [t for t in trades if t["status"] in ("TARGET_HIT", "SL_HIT", "CLOSED")]
-        hits = [t for t in closed if t["status"] == "TARGET_HIT" or (t.get("realized_return_pct") or 0) > 0]
+        hits = [t for t in closed if float(t.get("realized_return_pct") or 0.0) > 0.0]
         sl_hits = [t for t in closed if t["status"] == "SL_HIT"]
         open_count = sum(1 for t in trades if t["status"] == "OPEN")
         win_rate = round((len(hits) / len(closed)) * 100.0, 2) if closed else 0.0
@@ -746,7 +732,7 @@ class EngineService:
         }
 
     def reconcile_paper_trades(self, symbol: str | None = None) -> dict[str, Any]:
-        """Check open paper trades against latest OHLCV high/low bars for Target or SL hits."""
+        """Check open paper trades against subsequent OHLCV high/low bars for Target or SL hits."""
         open_trades = self.storage.list_paper_trades(status="OPEN", limit=200)
         reconciled = 0
         for t in open_trades:
@@ -756,40 +742,49 @@ class EngineService:
             df = self.storage.load_bars(store_sym, limit=60)
             if df.empty:
                 continue
-            open_date = str(t["opened_at"])[:10]
-            sub = df[df["ts"].astype(str) >= open_date]
+
+            if t["timeframe"] == "1d":
+                open_date = str(t["opened_at"])[:10]
+                sub = df[df["ts"].astype(str) >= open_date]
+            else:
+                open_utc = pd.to_datetime(t["opened_at"], utc=True, errors="coerce")
+                bar_utc = pd.to_datetime(df["ts"], utc=True, errors="coerce")
+                if pd.notna(open_utc):
+                    sub = df[bar_utc >= open_utc]
+                else:
+                    sub = df.tail(1)
             if sub.empty:
-                sub = df.tail(1)
+                continue
 
             entry = float(t["entry_price"])
             sl = float(t["stop_loss"])
             tgt = float(t["target_price"])
-            act = str(t["action"]).upper()
+            is_long = tgt >= entry
 
             for _, bar in sub.iterrows():
                 hi = float(bar["high"])
                 lo = float(bar["low"])
-                if act in ("STRONG BUY", "BUY", "HOLD"):
+                if is_long:
                     if lo <= sl:
                         ret_pct = ((sl / entry) - 1.0) * 100.0
-                        self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2))
-                        reconciled += 1
+                        if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
+                            reconciled += 1
                         break
                     if hi >= tgt:
                         ret_pct = ((tgt / entry) - 1.0) * 100.0
-                        self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2))
-                        reconciled += 1
+                        if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
+                            reconciled += 1
                         break
                 else:
+                    if hi >= sl:
+                        ret_pct = ((entry - sl) / entry) * 100.0
+                        if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
+                            reconciled += 1
+                        break
                     if lo <= tgt:
                         ret_pct = ((entry - tgt) / entry) * 100.0
-                        self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2))
-                        reconciled += 1
-                        break
-                    if hi >= sl and sl > entry:
-                        ret_pct = ((entry - sl) / entry) * 100.0
-                        self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2))
-                        reconciled += 1
+                        if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
+                            reconciled += 1
                         break
 
         journal = self.get_paper_journal()
@@ -827,19 +822,26 @@ class EngineService:
             return float(price * quantity)
 
         ref_price = 0.0
-        df = self.storage.load_bars(instrument_token, limit=1)
-        if not df.empty:
-            ref_price = float(df["close"].iloc[-1])
-        elif self.settings.upstox_access_token:
+        if self.settings.upstox_access_token:
             try:
                 quotes = self.feed_router.upstox.fetch_market_quote([instrument_token])
                 for q in quotes.values():
-                    lp = float(q.get("last_price") or (q.get("ohlc") or {}).get("close") or 0.0)
+                    lp = float(
+                        q.get("last_price")
+                        or (q.get("live_ohlc") or {}).get("close")
+                        or (q.get("prev_ohlc") or {}).get("close")
+                        or (q.get("ohlc") or {}).get("close")
+                        or 0.0
+                    )
                     if lp > 0:
                         ref_price = lp
                         break
             except Exception:
                 ref_price = 0.0
+        if ref_price <= 0:
+            df = self.storage.load_bars(instrument_token, limit=1)
+            if not df.empty:
+                ref_price = float(df["close"].iloc[-1])
 
         if ref_price <= 0 and order_type == "SL-M" and trigger_price > 0:
             ref_price = float(trigger_price)
@@ -927,7 +929,10 @@ class EngineService:
 
         size_pct = float(dec.get("position_size_pct") or 0.0)
         if tx_type == "SELL" and size_pct <= 0:
-            size_pct = 10.0
+            # Derive risk-gated intraday/exit allocation from confidence when long-only Kelly is 0%
+            size_pct = min(float(dec.get("confidence_pct") or 0) * 0.25, self.settings.max_position_weight * 100.0)
+        if size_pct <= 0:
+            raise ValueError(f"Position size is 0% for {req.symbol} ({action}); no order generated")
 
         alloc_inr = min(req.capital_inr * (size_pct / 100.0), self.settings.algo_max_order_value_inr)
         qty = int(alloc_inr // entry)
@@ -948,3 +953,35 @@ class EngineService:
         )
         order_res = self.place_algo_order(order_req)
         return {"decision": dec, "order": order_res}
+
+    def ingest_ticks(self, feeds: dict[str, Any]) -> dict[str, Any]:
+        """Ingest decoded Upstox feeds into tick buffer and daily OHLCV storage."""
+        bars_by_sym = self.tick_aggregator.ingest_feeds(feeds)
+        upserted: dict[str, int] = {}
+        for sym, df in bars_by_sym.items():
+            upserted[sym] = self.storage.upsert_bars(sym, df, source="upstox_ws_v3")
+        return {"symbols": list(bars_by_sym.keys()), "upserted": upserted}
+
+    def get_live_ticks(self, symbol: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """Return buffered WebSocket ticks, falling back to live Upstox quote snapshot if empty."""
+        ticks = self.tick_aggregator.get_ticks(symbol=symbol, limit=limit)
+        if symbol and not ticks.get(symbol) and self.settings.upstox_access_token:
+            try:
+                quotes = self.feed_router.upstox.fetch_market_quote([symbol])
+                for q in quotes.values():
+                    lp = float(
+                        q.get("last_price")
+                        or (q.get("live_ohlc") or {}).get("close")
+                        or (q.get("prev_ohlc") or {}).get("close")
+                        or 0.0
+                    )
+                    vol = float((q.get("live_ohlc") or {}).get("volume") or 0.0)
+                    if lp > 0:
+                        self.tick_aggregator.ingest_feeds(
+                            {symbol: {"ltpc": {"ltp": lp, "ltq": 0}, "vtt": vol}}
+                        )
+                        ticks = self.tick_aggregator.get_ticks(symbol=symbol, limit=limit)
+                        break
+            except Exception:
+                pass
+        return {"symbol": symbol, "ticks": ticks}

@@ -15,6 +15,8 @@ def main() -> None:
     svc = EngineService()
     res = svc.sync_watchlist(horizon=svc.settings.default_horizon_days, timeframe="1d", lookback_days=30)
     print(json.dumps(res, indent=2))
+    if res.get("errors") or not res.get("synced"):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

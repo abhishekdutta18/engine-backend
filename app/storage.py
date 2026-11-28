@@ -96,7 +96,8 @@ class StorageManager:
                     raw_mean REAL NOT NULL,
                     raw_var REAL NOT NULL,
                     reconciled INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    UNIQUE(symbol, horizon, as_of_ts)
                 );
                 CREATE INDEX IF NOT EXISTS idx_pred_log_sym
                     ON prediction_log(symbol, horizon, reconciled);
@@ -337,18 +338,13 @@ class StorageManager:
         """Record an un-reconciled prediction for future Adaptive Alpha auto-correction."""
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
-            existing = conn.execute(
-                "SELECT id FROM prediction_log WHERE symbol = ? AND horizon = ? AND as_of_ts = ?",
-                (symbol, horizon, as_of_ts),
-            ).fetchone()
-            if existing is None:
-                conn.execute(
-                    """
-                    INSERT INTO prediction_log(symbol, horizon, as_of_ts, raw_mean, raw_var, reconciled, created_at)
-                    VALUES (?, ?, ?, ?, ?, 0, ?)
-                    """,
-                    (symbol, horizon, as_of_ts, float(raw_mean), float(raw_var), now),
-                )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO prediction_log(symbol, horizon, as_of_ts, raw_mean, raw_var, reconciled, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                """,
+                (symbol, horizon, as_of_ts, float(raw_mean), float(raw_var), now),
+            )
 
     def load_pending_predictions(self, symbol: str, horizon: int) -> list[dict[str, Any]]:
         """Load un-reconciled predictions for (symbol, horizon)."""
@@ -461,15 +457,16 @@ class StorageManager:
 
     def close_paper_trade(
         self, trade_id: int, status: str, exit_price: float, realized_return_pct: float
-    ) -> None:
-        """Close an open paper trade with realized outcome."""
+    ) -> bool:
+        """Atomically close an OPEN paper trade with realized outcome."""
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
                 UPDATE paper_trades
                 SET status = ?, exit_price = ?, realized_return_pct = ?, closed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'OPEN'
                 """,
                 (status, float(exit_price), float(realized_return_pct), now, int(trade_id)),
             )
+            return cur.rowcount > 0

@@ -26,7 +26,10 @@ def main() -> None:
 
     svc = EngineService()
     if args.account:
-        print(json.dumps(svc.get_algo_account(), indent=2))
+        acc = svc.get_algo_account()
+        print(json.dumps(acc, indent=2))
+        if acc.get("errors"):
+            sys.exit(1)
         return
 
     res = svc.execute_decision_order(

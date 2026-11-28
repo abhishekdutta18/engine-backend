@@ -8,9 +8,11 @@ import json
 import logging
 import time
 import uuid
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -270,14 +272,19 @@ def parse_upstox_tick_payload(raw: bytes | str) -> dict[str, dict[str, float]]:
 
 
 class UpstoxTickAggregator:
-    """Aggregates streaming Upstox ticks into daily OHLCV DataFrames per symbol."""
+    """Aggregates streaming Upstox ticks into daily OHLCV DataFrames and a per-symbol tick buffer."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_ticks_per_symbol: int = 500) -> None:
         self._bars: dict[tuple[str, str], dict[str, float]] = {}
+        self._ticks: dict[str, deque[dict[str, Any]]] = {}
+        self._max_ticks = max_ticks_per_symbol
+        self._ist = ZoneInfo("Asia/Kolkata")
 
     def ingest_feeds(self, feeds: dict[str, Any], ts_date: str | None = None) -> dict[str, pd.DataFrame]:
-        """Update in-memory daily OHLCV bars from decoded Upstox feeds."""
-        day = ts_date or date.today().isoformat()
+        """Update in-memory daily OHLCV bars and raw tick ring buffer from decoded Upstox feeds."""
+        now_ist = datetime.now(self._ist)
+        day = ts_date or now_ist.date().isoformat()
+        tick_ts = now_ist.isoformat()
         updated_symbols: set[str] = set()
 
         for symbol, entry in feeds.items():
@@ -290,20 +297,55 @@ class UpstoxTickAggregator:
             price = float(ltp)
             if price <= 0:
                 continue
-            vol = float(mff.get("vtt", ltpc.get("ltq", 0.0)) or 0.0)
+
+            raw_vtt = mff.get("vtt")
+            ltq = float(ltpc.get("ltq") or 0.0)
+            vtt = float(raw_vtt) if raw_vtt is not None else None
+            cp = float(ltpc.get("cp") or 0.0)
+            oi = float(mff.get("oi") or 0.0)
+
+            buf = self._ticks.setdefault(symbol, deque(maxlen=self._max_ticks))
+            buf.append(
+                {
+                    "ts": tick_ts,
+                    "ltp": price,
+                    "ltq": ltq,
+                    "vtt": vtt,
+                    "cp": cp,
+                    "oi": oi,
+                }
+            )
 
             key = (symbol, day)
             if key not in self._bars:
-                self._bars[key] = {"open": price, "high": price, "low": price, "close": price, "volume": vol}
+                init_vol = vtt if vtt is not None else ltq
+                self._bars[key] = {"open": price, "high": price, "low": price, "close": price, "volume": init_vol}
             else:
                 bar = self._bars[key]
                 bar["high"] = max(bar["high"], price)
                 bar["low"] = min(bar["low"], price)
                 bar["close"] = price
-                bar["volume"] = max(bar["volume"], vol)
+                if vtt is not None:
+                    bar["volume"] = max(bar["volume"], vtt)
+                else:
+                    bar["volume"] += ltq
             updated_symbols.add(symbol)
 
         return {
             sym: pd.DataFrame([{"ts": day, **self._bars[(sym, day)]}])
             for sym in updated_symbols
         }
+
+    def get_ticks(self, symbol: str | None = None, limit: int = 100) -> dict[str, list[dict[str, Any]]]:
+        """Return recent raw ticks (newest first) for one symbol or all active symbols."""
+        if symbol:
+            buf = self._ticks.get(symbol)
+            items = list(buf)[-limit:] if buf else []
+            items.reverse()
+            return {symbol: items}
+        out: dict[str, list[dict[str, Any]]] = {}
+        for sym, buf in self._ticks.items():
+            items = list(buf)[-limit:]
+            items.reverse()
+            out[sym] = items
+        return out

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.models.decision import combine_timeframe_decisions
@@ -24,18 +25,19 @@ def test_combine_timeframe_decisions_consensus() -> None:
 def test_confluence_and_journal_endpoints(tmp_path: Path) -> None:
     client = _build_test_client(tmp_path)
     df = make_synthetic_ohlcv(140, seed=7)
+    today_iso = datetime.now(timezone.utc).date().isoformat()
     for tf in ("15m", "1h", "1d"):
         bars = [
             {
                 "symbol": "CONF",
-                "ts": str(r["ts"]),
+                "ts": today_iso if (tf == "1d" and idx == len(df) - 1) else str(r["ts"]),
                 "open": float(r["open"]),
                 "high": float(r["high"]),
                 "low": float(r["low"]),
                 "close": float(r["close"]),
                 "volume": float(r["volume"]),
             }
-            for _, r in df.iterrows()
+            for idx, (_, r) in enumerate(df.iterrows())
         ]
         assert client.post("/feed", json={"bars": bars, "timeframe": tf}).status_code == 200
 
@@ -73,3 +75,19 @@ def test_confluence_and_journal_endpoints(tmp_path: Path) -> None:
     assert rbody["reconciled_now"] == 1
     assert rbody["summary"]["target_hits"] == 1
     assert rbody["summary"]["win_rate_pct"] == 100.0
+
+
+def test_sell_decision_stop_loss_above_entry_and_sl_hit() -> None:
+    from app.models.decision import evaluate_decision
+
+    sell = evaluate_decision(
+        mean=-0.02,
+        variance=0.0004,
+        last_close=100.0,
+        var_95=0.03,
+        cvar_95=0.04,
+    )
+    assert sell["action"] == "SELL"
+    assert sell["stop_loss"] > sell["entry_price"]
+    assert sell["target_price"] < sell["entry_price"]
+    assert sell["position_size_pct"] == 0.0

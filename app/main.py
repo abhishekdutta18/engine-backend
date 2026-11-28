@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.data.instruments import InstrumentCatalog
-from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
+from app.data.upstox_feed import parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
 from app.schemas import (
     AlgoOrderRequest,
@@ -64,13 +64,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ws_task: asyncio.Task[None] | None = None
 
     if svc.settings.enable_upstox_ws and svc.settings.upstox_access_token and svc.settings.upstox_ws_instruments:
-        aggregator = UpstoxTickAggregator()
-
         async def _on_tick(msg: bytes | str) -> None:
             feeds = parse_upstox_tick_payload(msg)
-            bars_by_sym = aggregator.ingest_feeds(feeds)
-            for sym, df in bars_by_sym.items():
-                svc.storage.upsert_bars(sym, df, source="upstox_ws_v3")
+            svc.ingest_ticks(feeds)
 
         ws_task = asyncio.create_task(
             svc.feed_router.upstox.stream_live_ticks(
@@ -210,7 +206,7 @@ def train(req: TrainRequest) -> dict[str, object]:
 def rollback(req: RollbackRequest) -> dict[str, object]:
     """Roll back active model to the previous version."""
     try:
-        return get_service().rollback(req.symbol, horizon=req.horizon)
+        return get_service().rollback(req.symbol, horizon=req.horizon, timeframe=req.timeframe)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -337,6 +333,21 @@ def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail="Upstream Upstox order API error") from exc
+
+
+@app.get("/ticks")
+def get_ticks(symbol: str | None = None, limit: int = 100) -> dict[str, object]:
+    """Return live WebSocket/quote tick-level data for a symbol or all active symbols."""
+    return get_service().get_live_ticks(symbol=symbol, limit=max(1, min(limit, 500)))
+
+
+@app.post("/ticks/ingest")
+def ingest_ticks(payload: dict[str, object]) -> dict[str, object]:
+    """Ingest decoded Upstox feed ticks into the live tick buffer and OHLCV storage."""
+    feeds = payload.get("feeds", payload)
+    if not isinstance(feeds, dict):
+        raise HTTPException(status_code=400, detail="Expected JSON object of {symbol: feed_entry}")
+    return get_service().ingest_ticks(feeds)
 
 
 @app.post("/optimize")

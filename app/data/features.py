@@ -84,7 +84,7 @@ def compute_beta_residual_returns(
 
     cov = aligned["a"].rolling(window, min_periods=window).cov(aligned["b"]).shift(1)
     var = aligned["b"].rolling(window, min_periods=window).var(ddof=1).shift(1).replace(0.0, np.nan)
-    beta = (cov / var).clip(lower=-3.0, upper=3.0).fillna(1.0)
+    beta = (cov / var).clip(lower=-3.0, upper=3.0)
     return (aligned["a"] - beta * aligned["b"]).reindex(asset_returns.index)
 
 
