@@ -95,15 +95,16 @@ class BayesianReturnModel:
             vals.append(v)
         x_vec = np.array([vals], dtype=float)
         x_scaled = self.scaler.transform(x_vec)
-        x_model = self.pca.transform(x_scaled) if self.pca is not None else x_scaled
+        pca = getattr(self, "pca", None)
+        x_model = pca.transform(x_scaled) if pca is not None else x_scaled
         mean_arr, std_arr = self.model.predict(x_model, return_std=True)
         mean = float(mean_arr[0])
         variance = float(max(std_arr[0] ** 2, 1e-10))
 
         # Project weights back to centered scaled feature space so intercept + sum(attributions) == mean
-        if self.pca is not None:
-            effective_coef = self.model.coef_ @ self.pca.components_
-            contribs = effective_coef * (x_scaled[0] - self.pca.mean_)
+        if pca is not None:
+            effective_coef = self.model.coef_ @ pca.components_
+            contribs = effective_coef * (x_scaled[0] - pca.mean_)
         else:
             contribs = self.model.coef_ * x_scaled[0]
         attributions = {name: float(val) for name, val in zip(self.feature_names, contribs)}
