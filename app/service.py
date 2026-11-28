@@ -17,14 +17,21 @@ from app.data.features import (
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
-from app.models.decision import evaluate_decision
+from app.models.decision import combine_timeframe_decisions, evaluate_decision
 from app.models.ensemble import combine_forecasts
 from app.models.options import analyze_option_chain
 from app.models.stationarity import check_stationarity, detect_drift
 from app.models.timesfm_forecaster import TimesFMForecaster
 from app.models.volatility import estimate_conditional_volatility
 from app.portfolio.optimizer import optimize_portfolio
-from app.schemas import FeedBatchRequest, OptimizeRequest, ScreenRequest, StockPredictRequest
+from app.schemas import (
+    ConfluenceRequest,
+    FeedBatchRequest,
+    OptimizeRequest,
+    PaperTradeRequest,
+    ScreenRequest,
+    StockPredictRequest,
+)
 from app.storage import StorageManager
 
 
@@ -673,3 +680,116 @@ class EngineService:
             "results": rows[: req.top_n],
             "errors": errors,
         }
+
+    def confluence_decision(self, req: ConfluenceRequest) -> dict[str, Any]:
+        """Evaluate decisions across multiple timeframes and compute a weighted consensus."""
+        per_tf: dict[str, dict[str, Any]] = {}
+        errors: dict[str, str] = {}
+        for tf in req.timeframes:
+            try:
+                per_tf[tf] = self.make_decision(
+                    symbol=req.symbol,
+                    horizon=req.horizon,
+                    timeframe=tf,
+                    cost_bps=req.cost_bps,
+                    include_fno=(req.include_fno and tf == req.timeframes[-1]),
+                )
+            except Exception as exc:
+                errors[tf] = str(exc)
+        if not per_tf:
+            raise ValueError(f"Unable to compute confluence for {req.symbol}: {errors}")
+        consensus = combine_timeframe_decisions(per_tf)
+        return {"symbol": req.symbol, "horizon": req.horizon, **consensus, "errors": errors}
+
+    def record_paper_trade(self, req: PaperTradeRequest) -> dict[str, Any]:
+        """Record a triggered decision in the Paper Trade Journal."""
+        return self.storage.log_paper_trade(
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            horizon=req.horizon,
+            action=req.action,
+            entry_price=req.entry_price,
+            stop_loss=req.stop_loss,
+            target_price=req.target_price,
+            position_size_pct=req.position_size_pct,
+            confidence_pct=req.confidence_pct,
+            z_score=req.z_score,
+            notes=req.notes,
+        )
+
+    def get_paper_journal(self, status: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """Return paper trades and realized hit-rate summary."""
+        trades = self.storage.list_paper_trades(status=status, limit=limit)
+        closed = [t for t in trades if t["status"] in ("TARGET_HIT", "SL_HIT", "CLOSED")]
+        hits = [t for t in closed if t["status"] == "TARGET_HIT" or (t.get("realized_return_pct") or 0) > 0]
+        sl_hits = [t for t in closed if t["status"] == "SL_HIT"]
+        open_count = sum(1 for t in trades if t["status"] == "OPEN")
+        win_rate = round((len(hits) / len(closed)) * 100.0, 2) if closed else 0.0
+        avg_ret = (
+            round(sum(float(t.get("realized_return_pct") or 0.0) for t in closed) / len(closed), 2)
+            if closed
+            else 0.0
+        )
+        return {
+            "summary": {
+                "total": len(trades),
+                "open_count": open_count,
+                "closed_count": len(closed),
+                "target_hits": len(hits),
+                "sl_hits": len(sl_hits),
+                "win_rate_pct": win_rate,
+                "avg_return_pct": avg_ret,
+            },
+            "trades": trades,
+        }
+
+    def reconcile_paper_trades(self, symbol: str | None = None) -> dict[str, Any]:
+        """Check open paper trades against latest OHLCV high/low bars for Target or SL hits."""
+        open_trades = self.storage.list_paper_trades(status="OPEN", limit=200)
+        reconciled = 0
+        for t in open_trades:
+            if symbol and t["symbol"] != symbol:
+                continue
+            store_sym = self._storage_symbol(t["symbol"], t["timeframe"])
+            df = self.storage.load_bars(store_sym, limit=60)
+            if df.empty:
+                continue
+            open_date = str(t["opened_at"])[:10]
+            sub = df[df["ts"].astype(str) >= open_date]
+            if sub.empty:
+                sub = df.tail(1)
+
+            entry = float(t["entry_price"])
+            sl = float(t["stop_loss"])
+            tgt = float(t["target_price"])
+            act = str(t["action"]).upper()
+
+            for _, bar in sub.iterrows():
+                hi = float(bar["high"])
+                lo = float(bar["low"])
+                if act in ("STRONG BUY", "BUY", "HOLD"):
+                    if lo <= sl:
+                        ret_pct = ((sl / entry) - 1.0) * 100.0
+                        self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2))
+                        reconciled += 1
+                        break
+                    if hi >= tgt:
+                        ret_pct = ((tgt / entry) - 1.0) * 100.0
+                        self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2))
+                        reconciled += 1
+                        break
+                else:
+                    if lo <= tgt:
+                        ret_pct = ((entry - tgt) / entry) * 100.0
+                        self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2))
+                        reconciled += 1
+                        break
+                    if hi >= sl and sl > entry:
+                        ret_pct = ((entry - sl) / entry) * 100.0
+                        self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2))
+                        reconciled += 1
+                        break
+
+        journal = self.get_paper_journal()
+        journal["reconciled_now"] = reconciled
+        return journal

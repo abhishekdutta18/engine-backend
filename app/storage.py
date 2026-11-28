@@ -111,6 +111,28 @@ class StorageManager:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (symbol, horizon)
                 );
+
+                CREATE TABLE IF NOT EXISTS paper_trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    timeframe TEXT NOT NULL,
+                    horizon INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    entry_price REAL NOT NULL,
+                    stop_loss REAL NOT NULL,
+                    target_price REAL NOT NULL,
+                    position_size_pct REAL NOT NULL DEFAULT 0.0,
+                    confidence_pct INTEGER NOT NULL DEFAULT 50,
+                    z_score REAL NOT NULL DEFAULT 0.0,
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    exit_price REAL,
+                    realized_return_pct REAL,
+                    opened_at TEXT NOT NULL,
+                    closed_at TEXT,
+                    notes TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_paper_trades_status
+                    ON paper_trades(status, id DESC);
                 """
             )
 
@@ -377,4 +399,77 @@ class StorageManager:
                     updated_at=excluded.updated_at
                 """,
                 (symbol, horizon, float(bias), float(var_scale), int(n_reconciled), float(last_error), now),
+            )
+
+    def log_paper_trade(
+        self,
+        symbol: str,
+        timeframe: str,
+        horizon: int,
+        action: str,
+        entry_price: float,
+        stop_loss: float,
+        target_price: float,
+        position_size_pct: float,
+        confidence_pct: int,
+        z_score: float,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Insert a paper trade entry into the journal and return the created record."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO paper_trades(
+                    symbol, timeframe, horizon, action, entry_price, stop_loss, target_price,
+                    position_size_pct, confidence_pct, z_score, status, opened_at, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                """,
+                (
+                    symbol,
+                    timeframe,
+                    int(horizon),
+                    action,
+                    float(entry_price),
+                    float(stop_loss),
+                    float(target_price),
+                    float(position_size_pct),
+                    int(confidence_pct),
+                    float(z_score),
+                    now,
+                    notes,
+                ),
+            )
+            row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def list_paper_trades(self, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Return paper trades ordered newest-first."""
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM paper_trades WHERE status = ? ORDER BY id DESC LIMIT ?",
+                    (status, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM paper_trades ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def close_paper_trade(
+        self, trade_id: int, status: str, exit_price: float, realized_return_pct: float
+    ) -> None:
+        """Close an open paper trade with realized outcome."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE paper_trades
+                SET status = ?, exit_price = ?, realized_return_pct = ?, closed_at = ?
+                WHERE id = ?
+                """,
+                (status, float(exit_price), float(realized_return_pct), now, int(trade_id)),
             )

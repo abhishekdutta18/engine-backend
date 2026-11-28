@@ -125,3 +125,68 @@ def evaluate_decision(
     if fno_context is not None:
         result["fno_context"] = fno_context
     return result
+
+
+def combine_timeframe_decisions(
+    per_tf: dict[str, dict[str, Any]],
+    weights: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Aggregate 15m, 1h, and 1d decisions into a weighted multi-timeframe consensus."""
+    if not per_tf:
+        raise ValueError("per_tf decisions must not be empty")
+
+    tf_weights = weights or {"15m": 0.20, "1h": 0.35, "1d": 0.45}
+    total_w = 0.0
+    weighted_z = 0.0
+    weighted_size = 0.0
+    bull_votes = 0
+    bear_votes = 0
+
+    for tf, dec in per_tf.items():
+        w = float(tf_weights.get(tf, 0.25))
+        total_w += w
+        z = float(dec.get("z_score", 0.0))
+        weighted_z += w * z
+        weighted_size += w * float(dec.get("position_size_pct", 0.0))
+        act = str(dec.get("action", "HOLD"))
+        if act in ("STRONG BUY", "BUY"):
+            bull_votes += 1
+        elif act in ("SELL", "REDUCE"):
+            bear_votes += 1
+
+    consensus_z = float(weighted_z / max(total_w, 1e-9))
+    n_tfs = len(per_tf)
+    if consensus_z >= 0.40 and bull_votes >= 2:
+        consensus_action = "STRONG BUY"
+    elif consensus_z >= 0.18 and bull_votes >= 1 and bear_votes == 0:
+        consensus_action = "BUY"
+    elif consensus_z <= -0.40 and bear_votes >= 2:
+        consensus_action = "SELL"
+    elif consensus_z <= -0.18 and bear_votes >= 1 and bull_votes == 0:
+        consensus_action = "REDUCE"
+    else:
+        consensus_action = "HOLD"
+
+    aligned = max(bull_votes, bear_votes) if consensus_action != "HOLD" else (n_tfs - bull_votes - bear_votes)
+    alignment_pct = int(round((max(aligned, 0) / n_tfs) * 100.0))
+    confidence_pct = int(np.clip(abs(consensus_z) * 100.0 + (alignment_pct * 0.15), 5.0, 95.0))
+    consensus_size = round(weighted_size / max(total_w, 1e-9), 2) if consensus_action in ("STRONG BUY", "BUY") else 0.0
+
+    anchor = per_tf.get("1d") or next(iter(per_tf.values()))
+    rationale = [
+        f"Multi-TF weighted z-score: {consensus_z:+.3f} across {', '.join(per_tf.keys())}",
+        f"Alignment: {bull_votes} bullish / {bear_votes} bearish / {n_tfs - bull_votes - bear_votes} neutral ({alignment_pct}%)",
+    ]
+    return {
+        "consensus_action": consensus_action,
+        "consensus_z_score": round(consensus_z, 3),
+        "consensus_confidence_pct": confidence_pct,
+        "alignment_pct": alignment_pct,
+        "position_size_pct": consensus_size,
+        "entry_price": anchor.get("entry_price"),
+        "stop_loss": anchor.get("stop_loss"),
+        "target_price": anchor.get("target_price"),
+        "risk_reward": anchor.get("risk_reward"),
+        "rationale": rationale,
+        "timeframes": per_tf,
+    }

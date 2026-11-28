@@ -19,11 +19,14 @@ from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
 from app.schemas import (
     BacktestRequest,
+    ConfluenceRequest,
     DecisionRequest,
     FeedBatchRequest,
     LegacyPredictRequest,
     OptimizeRequest,
+    PaperTradeRequest,
     PredictResponse,
+    ReconcileJournalRequest,
     RollbackRequest,
     ScreenRequest,
     StockPredictRequest,
@@ -262,6 +265,33 @@ def screen_universe(req: ScreenRequest) -> dict[str, object]:
         return get_service().screen_universe(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/decision/confluence")
+def decision_confluence(req: ConfluenceRequest) -> dict[str, object]:
+    """Return multi-timeframe (15m + 1h + 1d) weighted consensus decision."""
+    try:
+        return get_service().confluence_decision(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/journal/trade")
+def log_journal_trade(req: PaperTradeRequest) -> dict[str, object]:
+    """Log a triggered decision into the Paper Trade Journal."""
+    return get_service().record_paper_trade(req)
+
+
+@app.get("/journal/trades")
+def list_journal_trades(status: str | None = None, limit: int = 100) -> dict[str, object]:
+    """List paper trades and realized hit-rate summary."""
+    return get_service().get_paper_journal(status=status, limit=max(1, min(limit, 500)))
+
+
+@app.post("/journal/reconcile")
+def reconcile_journal(req: ReconcileJournalRequest) -> dict[str, object]:
+    """Reconcile open paper trades against latest market bars for Target/SL hits."""
+    return get_service().reconcile_paper_trades(symbol=req.symbol)
 
 
 @app.post("/optimize")

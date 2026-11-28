@@ -490,6 +490,7 @@
     <nav class="nav-tabs" role="tablist">
       <button class="tab-btn" role="tab" aria-selected="true" data-tab="predict">Forecast &amp; OHLC</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="screen">Universe Screener</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="journal">Paper Journal</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="perf">Engine Performance</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="backtest">Walk-Forward Backtest</button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="optimize">Portfolio Optimize</button>
@@ -525,6 +526,7 @@
       <div id="predStatus" class="banner hidden"></div>
       <div id="predResults" class="hidden">
         <div id="decisionBanner" class="decision-box"></div>
+        <div id="confluenceBox" class="banner hidden" style="margin-bottom:12px;"></div>
         <div class="kpi-strip" id="predKpis"></div>
         <div class="charts-grid">
           <div id="bpCandleWrap"></div>
@@ -723,6 +725,20 @@
       </div>
     </section>
 
+    <!-- JOURNAL TAB -->
+    <section id="tab-journal" class="panel hidden">
+      <div class="section-head" style="margin-top:0;">
+        <h3>Paper Trade Journal &amp; Realized Hit-Rate</h3>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn-secondary" id="refreshJournalBtn">Refresh</button>
+          <button type="button" class="btn-primary" id="reconcileJournalBtn">Reconcile Open Trades</button>
+        </div>
+      </div>
+      <div id="journalStatus" class="banner hidden"></div>
+      <div class="kpi-strip" id="journalKpis"></div>
+      <div class="table-wrap"><table id="journalTable"></table></div>
+    </section>
+
     <!-- OPS TAB -->
     <section id="tab-ops" class="panel hidden">
       <form id="opsForm" class="control-bar">
@@ -807,9 +823,10 @@
         document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
         btn.setAttribute("aria-selected", "true");
         const target = btn.dataset.tab;
-        ["predict", "screen", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
+        ["predict", "screen", "journal", "perf", "backtest", "optimize", "fno", "ops"].forEach((t) => {
           document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== target);
         });
+        if (target === "journal") loadJournal();
       });
     });
 
@@ -980,6 +997,7 @@
         const dec = d.decision || {};
         const act = dec.action || "HOLD";
         const actCls = act.includes("BUY") ? "buy" : (act.includes("SELL") || act === "REDUCE" ? "sell" : "");
+        document.getElementById("confluenceBox").classList.add("hidden");
         document.getElementById("decisionBanner").innerHTML = `
           <div>
             <span class="decision-action ${actCls}">${act}</span>
@@ -992,8 +1010,53 @@
             <span>SL: <strong>${dec.stop_loss ?? "-"}</strong></span>
             <span>Target: <strong>${dec.target_price ?? "-"}</strong></span>
             <span>R:R: <strong>${dec.risk_reward ?? "-"}x</strong></span>
+            <button type="button" class="btn-secondary" id="confluenceBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Multi-TF Confluence</button>
+            <button type="button" class="btn-primary" id="logTradeBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Log to Journal</button>
           </div>
         `;
+        document.getElementById("confluenceBtn").addEventListener("click", async () => {
+          const box = document.getElementById("confluenceBox");
+          setStatus(box, `Evaluating 15m + 1h + 1d confluence for ${sym}...`);
+          try {
+            const cr = await fetch(apiUrl("/decision/confluence"), {
+              method: "POST",
+              headers: headers(),
+              body: JSON.stringify({ symbol: sym, horizon: h, timeframes: ["15m", "1h", "1d"] }),
+            });
+            const cd = await cr.json();
+            if (!cr.ok) throw new Error(cd.detail || `HTTP ${cr.status}`);
+            const tfs = Object.entries(cd.timeframes || {}).map(([k, v]) => `${k}: ${v.action} (z=${v.z_score})`).join(" | ");
+            setStatus(box, `Consensus: ${cd.consensus_action} (Conf ${cd.consensus_confidence_pct}%, Align ${cd.alignment_pct}%, z=${cd.consensus_z_score}) — ${tfs}`);
+          } catch (err) {
+            setStatus(box, err.message, true);
+          }
+        });
+        document.getElementById("logTradeBtn").addEventListener("click", async () => {
+          const box = document.getElementById("confluenceBox");
+          try {
+            const jr = await fetch(apiUrl("/journal/trade"), {
+              method: "POST",
+              headers: headers(),
+              body: JSON.stringify({
+                symbol: sym,
+                timeframe: tf,
+                horizon: h,
+                action: act,
+                entry_price: Number(dec.entry_price || d.forecast_band?.last_close || 1),
+                stop_loss: Number(dec.stop_loss || 1),
+                target_price: Number(dec.target_price || 1),
+                position_size_pct: Number(dec.position_size_pct || 0),
+                confidence_pct: Number(dec.confidence_pct || 50),
+                z_score: Number(dec.z_score || 0),
+              }),
+            });
+            const jd = await jr.json();
+            if (!jr.ok) throw new Error(jd.detail || `HTTP ${jr.status}`);
+            setStatus(box, `Logged Paper Trade #${jd.id}: ${jd.symbol} ${jd.action} @ ${jd.entry_price} (SL ${jd.stop_loss}, Target ${jd.target_price})`);
+          } catch (err) {
+            setStatus(box, err.message, true);
+          }
+        });
 
         const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [
@@ -1279,6 +1342,62 @@
         setStatus(status, err.message, true);
       } finally {
         btn.disabled = false;
+      }
+    });
+
+    // Paper Journal
+    function renderJournal(d) {
+      const s = d.summary || {};
+      document.getElementById("journalKpis").innerHTML = [
+        ["Total Trades", s.total ?? 0, ""],
+        ["Open", s.open_count ?? 0, ""],
+        ["Target / SL Hits", `${s.target_hits ?? 0} / ${s.sl_hits ?? 0}`, ""],
+        ["Win Rate", `${(s.win_rate_pct ?? 0).toFixed(1)}%`, (s.win_rate_pct ?? 0) >= 50 ? "up" : ""],
+        ["Avg Realized", `${(s.avg_return_pct ?? 0).toFixed(2)}%`, (s.avg_return_pct ?? 0) >= 0 ? "up" : "down"],
+      ]
+        .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
+        .join("");
+      const rows = (d.trades || []).map((t) => {
+        const stCls = t.status === "TARGET_HIT" ? "up" : (t.status === "SL_HIT" ? "down" : "");
+        const retTxt = t.realized_return_pct != null ? `${t.realized_return_pct >= 0 ? "+" : ""}${t.realized_return_pct.toFixed(2)}%` : "-";
+        return `<tr>
+          <td>#${t.id}</td>
+          <td><strong>${t.symbol}</strong> (${t.timeframe})</td>
+          <td>${t.action}</td>
+          <td>${Number(t.entry_price).toFixed(2)}</td>
+          <td>${Number(t.stop_loss).toFixed(2)}</td>
+          <td>${Number(t.target_price).toFixed(2)}</td>
+          <td class="${stCls}"><strong>${t.status}</strong></td>
+          <td class="${stCls}">${retTxt}</td>
+        </tr>`;
+      }).join("");
+      document.getElementById("journalTable").innerHTML =
+        `<thead><tr><th>ID</th><th>Symbol</th><th>Action</th><th>Entry</th><th>Stop</th><th>Target</th><th>Status</th><th>Return</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No paper trades logged yet. Click "Log to Journal" on any decision.</td></tr>'}</tbody>`;
+    }
+    async function loadJournal() {
+      const status = document.getElementById("journalStatus");
+      try {
+        const res = await fetch(apiUrl("/journal/trades"));
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        status.classList.add("hidden");
+        renderJournal(d);
+      } catch (err) {
+        setStatus(status, err.message, true);
+      }
+    }
+    document.getElementById("refreshJournalBtn").addEventListener("click", loadJournal);
+    document.getElementById("reconcileJournalBtn").addEventListener("click", async () => {
+      const status = document.getElementById("journalStatus");
+      setStatus(status, "Reconciling open trades against latest market bars...");
+      try {
+        const res = await fetch(apiUrl("/journal/reconcile"), { method: "POST", headers: headers(), body: JSON.stringify({}) });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        setStatus(status, `Reconciled ${d.reconciled_now ?? 0} trade(s).`);
+        renderJournal(d);
+      } catch (err) {
+        setStatus(status, err.message, true);
       }
     });
 

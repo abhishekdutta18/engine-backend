@@ -121,6 +121,38 @@ class ScreenRequest(BaseModel):
     include_fno: bool = False
 
 
+class ConfluenceRequest(BaseModel):
+    """Multi-timeframe consensus decision request."""
+
+    symbol: str = Field(..., min_length=1)
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframes: list[str] = Field(default_factory=lambda: ["15m", "1h", "1d"])
+    cost_bps: float = Field(default=15.0, ge=0, le=200)
+    include_fno: bool = True
+
+
+class PaperTradeRequest(BaseModel):
+    """Log a triggered decision into the Paper Trade Journal."""
+
+    symbol: str = Field(..., min_length=1)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    horizon: int = Field(default=5, ge=1, le=64)
+    action: str = Field(..., min_length=1)
+    entry_price: float = Field(..., gt=0)
+    stop_loss: float = Field(..., gt=0)
+    target_price: float = Field(..., gt=0)
+    position_size_pct: float = Field(default=0.0, ge=0, le=100)
+    confidence_pct: int = Field(default=50, ge=0, le=100)
+    z_score: float = 0.0
+    notes: str = ""
+
+
+class ReconcileJournalRequest(BaseModel):
+    """Reconcile open paper trades against latest market bars."""
+
+    symbol: str | None = None
+
+
 class PredictResponse(BaseModel):
     """Unified prediction response preserving mean and variance fields."""
 

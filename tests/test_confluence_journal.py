@@ -1,0 +1,75 @@
+"""Tests for Multi-Timeframe Confluence and Paper Trade Journal."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.models.decision import combine_timeframe_decisions
+from tests.conftest import make_synthetic_ohlcv
+from tests.test_api_endpoints import _build_test_client
+
+
+def test_combine_timeframe_decisions_consensus() -> None:
+    per_tf = {
+        "15m": {"action": "BUY", "z_score": 0.30, "position_size_pct": 20.0, "entry_price": 100.0, "stop_loss": 97.0, "target_price": 106.0, "risk_reward": 2.0},
+        "1h": {"action": "STRONG BUY", "z_score": 0.50, "position_size_pct": 30.0, "entry_price": 100.0, "stop_loss": 97.0, "target_price": 106.0, "risk_reward": 2.0},
+        "1d": {"action": "BUY", "z_score": 0.42, "position_size_pct": 25.0, "entry_price": 100.0, "stop_loss": 96.0, "target_price": 108.0, "risk_reward": 2.0},
+    }
+    res = combine_timeframe_decisions(per_tf)
+    assert res["consensus_action"] == "STRONG BUY"
+    assert res["alignment_pct"] == 100
+    assert res["consensus_z_score"] > 0.40
+
+
+def test_confluence_and_journal_endpoints(tmp_path: Path) -> None:
+    client = _build_test_client(tmp_path)
+    df = make_synthetic_ohlcv(140, seed=7)
+    for tf in ("15m", "1h", "1d"):
+        bars = [
+            {
+                "symbol": "CONF",
+                "ts": str(r["ts"]),
+                "open": float(r["open"]),
+                "high": float(r["high"]),
+                "low": float(r["low"]),
+                "close": float(r["close"]),
+                "volume": float(r["volume"]),
+            }
+            for _, r in df.iterrows()
+        ]
+        assert client.post("/feed", json={"bars": bars, "timeframe": tf}).status_code == 200
+
+    conf = client.post("/decision/confluence", json={"symbol": "CONF", "horizon": 5, "timeframes": ["15m", "1h", "1d"]})
+    assert conf.status_code == 200
+    cbody = conf.json()
+    assert cbody["consensus_action"] in {"STRONG BUY", "BUY", "HOLD", "REDUCE", "SELL"}
+    assert set(cbody["timeframes"].keys()) == {"15m", "1h", "1d"}
+
+    last_high = float(df["high"].iloc[-1])
+    last_low = float(df["low"].iloc[-1])
+    last_close = float(df["close"].iloc[-1])
+
+    # Log a BUY trade whose target is already below latest high -> reconciles as TARGET_HIT
+    t1 = client.post(
+        "/journal/trade",
+        json={
+            "symbol": "CONF",
+            "timeframe": "1d",
+            "horizon": 5,
+            "action": "BUY",
+            "entry_price": round(last_close * 0.95, 2),
+            "stop_loss": round(last_low * 0.5, 2),
+            "target_price": round(last_high * 0.99, 2),
+            "position_size_pct": 15.0,
+            "confidence_pct": 60,
+            "z_score": 0.4,
+        },
+    )
+    assert t1.status_code == 200
+
+    rec = client.post("/journal/reconcile", json={"symbol": "CONF"})
+    assert rec.status_code == 200
+    rbody = rec.json()
+    assert rbody["reconciled_now"] == 1
+    assert rbody["summary"]["target_hits"] == 1
+    assert rbody["summary"]["win_rate_pct"] == 100.0
