@@ -400,6 +400,37 @@
       background: var(--down-bg);
       color: var(--down);
     }
+    .decision-box {
+      margin-top: 16px;
+      padding: 14px 16px;
+      border: 1px solid var(--rule-strong);
+      background: var(--paper);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+    }
+    .decision-action {
+      display: inline-block;
+      padding: 5px 12px;
+      font-family: var(--mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      background: var(--ink);
+      color: var(--surface);
+    }
+    .decision-action.buy { background: var(--up); }
+    .decision-action.sell { background: var(--down); }
+    .decision-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      color: var(--ink-2);
+    }
     .hidden { display: none !important; }
     pre {
       margin: 10px 0 0;
@@ -491,6 +522,7 @@
       </form>
       <div id="predStatus" class="banner hidden"></div>
       <div id="predResults" class="hidden">
+        <div id="decisionBanner" class="decision-box"></div>
         <div class="kpi-strip" id="predKpis"></div>
         <div class="charts-grid">
           <div id="bpCandleWrap"></div>
@@ -898,6 +930,24 @@
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         status.classList.add("hidden");
         results.classList.remove("hidden");
+
+        const dec = d.decision || {};
+        const act = dec.action || "HOLD";
+        const actCls = act.includes("BUY") ? "buy" : (act.includes("SELL") || act === "REDUCE" ? "sell" : "");
+        document.getElementById("decisionBanner").innerHTML = `
+          <div>
+            <span class="decision-action ${actCls}">${act}</span>
+            <span style="margin-left:10px; font-size:0.84rem; color:var(--ink-2);">${(dec.rationale || []).join(" · ")}</span>
+          </div>
+          <div class="decision-meta">
+            <span>Size: <strong>${dec.position_size_pct ?? 0}%</strong></span>
+            <span>Conf: <strong>${dec.confidence_pct ?? 0}%</strong></span>
+            <span>Entry: <strong>${dec.entry_price ?? "-"}</strong></span>
+            <span>SL: <strong>${dec.stop_loss ?? "-"}</strong></span>
+            <span>Target: <strong>${dec.target_price ?? "-"}</strong></span>
+            <span>R:R: <strong>${dec.risk_reward ?? "-"}x</strong></span>
+          </div>
+        `;
 
         const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [

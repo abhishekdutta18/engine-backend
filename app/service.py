@@ -13,6 +13,7 @@ from app.data.features import build_stationary_features, detect_corporate_action
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
+from app.models.decision import evaluate_decision
 from app.models.ensemble import combine_forecasts
 from app.models.options import analyze_option_chain
 from app.models.stationarity import check_stationarity, detect_drift
@@ -216,7 +217,7 @@ class EngineService:
         use_tfm = self.settings.enable_timesfm if req.use_timesfm is None else req.use_timesfm
         if req.include_attributions:
             cached = self.storage.get_forecast_cache(store_sym, req.horizon, latest_ts)
-            if cached is not None and "forecast_path" in cached:
+            if cached is not None and "decision" in cached:
                 cached_has_tfm = "timesfm" in (cached.get("components") or {})
                 if not use_tfm or cached_has_tfm:
                     return cached
@@ -285,6 +286,18 @@ class EngineService:
                 }
             )
 
+        decision = evaluate_decision(
+            mean=adj_mean,
+            variance=adj_var,
+            last_close=last_close,
+            var_95=vol_tail.var_95,
+            cvar_95=vol_tail.cvar_95,
+            is_stationary=bool(stat_info.get("is_stationary", True)),
+            var_scale=float(aa_info.get("var_scale", 1.0)),
+            cost_bps=self.settings.transaction_cost_bps + self.settings.slippage_bps,
+            max_weight=self.settings.max_position_weight,
+        )
+
         result = {
             "mean": adj_mean,
             "variance": adj_var,
@@ -300,6 +313,7 @@ class EngineService:
             "history_series": hist_tail,
             "forecast_band": forecast_band,
             "forecast_path": forecast_path,
+            "decision": decision,
         }
         if req.include_attributions:
             self.storage.set_forecast_cache(store_sym, req.horizon, latest_ts, result)
@@ -476,3 +490,32 @@ class EngineService:
                 },
             },
         }
+
+    def make_decision(
+        self,
+        symbol: str,
+        horizon: int = 5,
+        timeframe: str = "1d",
+        cost_bps: float = 15.0,
+        max_weight: float = 0.35,
+        max_cvar_95: float = 0.12,
+    ) -> dict[str, Any]:
+        """Run full ensemble prediction and return risk-gated trade decision."""
+        pred = self.predict_stock(
+            StockPredictRequest(symbol=symbol, horizon=horizon, timeframe=timeframe, use_timesfm=True)
+        )
+        last_close = float((pred.get("forecast_band") or {}).get("last_close") or 0.0)
+        aa = (pred.get("components") or {}).get("adaptive_alpha") or {}
+        dec = evaluate_decision(
+            mean=pred["mean"],
+            variance=pred["variance"],
+            last_close=last_close,
+            var_95=pred["var_95"],
+            cvar_95=pred["cvar_95"],
+            is_stationary=bool((pred.get("stationarity") or {}).get("is_stationary", True)),
+            var_scale=float(aa.get("var_scale", 1.0)),
+            cost_bps=cost_bps,
+            max_weight=max_weight,
+            max_cvar_95=max_cvar_95,
+        )
+        return {"symbol": symbol, "horizon": horizon, "timeframe": timeframe, **dec}

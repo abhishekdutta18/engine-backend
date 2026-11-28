@@ -90,6 +90,17 @@ class BacktestRequest(BaseModel):
     cost_bps: float = Field(default=15.0, ge=0, le=200)
 
 
+class DecisionRequest(BaseModel):
+    """Quantitative decision-maker request."""
+
+    symbol: str = Field(..., min_length=1)
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    cost_bps: float = Field(default=15.0, ge=0, le=200)
+    max_weight: float = Field(default=0.35, gt=0, le=1.0)
+    max_cvar_95: float = Field(default=0.12, gt=0, le=1.0)
+
+
 class PredictResponse(BaseModel):
     """Unified prediction response preserving mean and variance fields."""
 
@@ -107,3 +118,4 @@ class PredictResponse(BaseModel):
     history_series: list[dict[str, Any]] | None = None
     forecast_band: dict[str, Any] | None = None
     forecast_path: list[dict[str, Any]] | None = None
+    decision: dict[str, Any] | None = None

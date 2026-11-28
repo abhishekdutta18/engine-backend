@@ -19,6 +19,7 @@ from app.data.upstox_feed import UpstoxTickAggregator, parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
 from app.schemas import (
     BacktestRequest,
+    DecisionRequest,
     FeedBatchRequest,
     LegacyPredictRequest,
     OptimizeRequest,
@@ -209,6 +210,22 @@ def predict(data: Union[LegacyPredictRequest, StockPredictRequest]) -> PredictRe
     try:
         result = get_service().predict_stock(data)
         return PredictResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/decision")
+def decision(req: DecisionRequest) -> dict[str, object]:
+    """Return actionable BUY/HOLD/SELL decision, Half-Kelly size, and risk brackets."""
+    try:
+        return get_service().make_decision(
+            symbol=req.symbol,
+            horizon=req.horizon,
+            timeframe=req.timeframe,
+            cost_bps=req.cost_bps,
+            max_weight=req.max_weight,
+            max_cvar_95=req.max_cvar_95,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

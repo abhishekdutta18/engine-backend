@@ -98,3 +98,7 @@ def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:
     cs_resp = client.get("/chart-spec?symbol=NSE_EQ|TESTA&kind=candlestick")
     assert cs_resp.status_code == 200
     assert cs_resp.json()["type"] == "candlestick"
+
+    dec_resp = client.post("/decision", json={"symbol": "NSE_EQ|TESTA", "horizon": 5})
+    assert dec_resp.status_code == 200
+    assert dec_resp.json()["action"] in {"STRONG BUY", "BUY", "HOLD", "REDUCE", "SELL"}
