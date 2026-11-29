@@ -7,6 +7,7 @@ import json
 import logging
 from typing import Any, Awaitable, Callable
 
+import requests
 import websockets
 
 logger = logging.getLogger(__name__)
@@ -67,3 +68,42 @@ async def stream_coinbase_ticks(
         except Exception as exc:
             logger.warning("Coinbase WebSocket stream interrupted: %s", exc)
             await asyncio.sleep(3.0)
+
+
+def fetch_deribit_atm_option(currency: str = "BTC", bias: str = "CE", timeout: float = 10.0) -> dict[str, Any] | None:
+    """Fetch nearest-to-ATM 24/7 live crypto option from Deribit public API."""
+    curr = currency.split("-")[0].upper()
+    if curr not in ("BTC", "ETH"):
+        curr = "BTC"
+    opt_suffix = "-C" if bias.upper() in ("CE", "C", "CALL") else "-P"
+    url = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
+    resp = requests.get(url, params={"currency": curr, "kind": "option"}, timeout=timeout)
+    resp.raise_for_status()
+    rows = [
+        r for r in (resp.json().get("result") or [])
+        if str(r.get("instrument_name", "")).endswith(opt_suffix)
+        and float(r.get("mark_price") or 0.0) > 0
+        and float(r.get("underlying_price") or 0.0) > 0
+    ]
+    if not rows:
+        return None
+
+    def _strike(name: str) -> float:
+        parts = name.split("-")
+        return float(parts[2]) if len(parts) >= 4 else 0.0
+
+    best = min(rows, key=lambda r: abs(_strike(r["instrument_name"]) - float(r["underlying_price"])))
+    name = str(best["instrument_name"])
+    parts = name.split("-")
+    spot = float(best["underlying_price"])
+    prem_usd = round(float(best["mark_price"]) * spot, 2)
+    return {
+        "instrument": name,
+        "option_type": "CE" if opt_suffix == "-C" else "PE",
+        "strike": _strike(name),
+        "expiry": parts[1] if len(parts) >= 2 else "",
+        "premium": prem_usd,
+        "mark_iv": round(float(best.get("mark_iv") or 0.0), 2),
+        "underlying_price": round(spot, 2),
+        "open_interest": float(best.get("open_interest") or 0.0),
+    }

@@ -740,16 +740,24 @@
       <div id="liveTickStrip" class="banner" style="font-family:var(--mono); font-size:0.76rem; margin-bottom:10px;">Loading live exchange ticks...</div>
       <form id="autoPortForm" class="control-bar" style="margin-bottom:12px;">
         <div>
-          <label for="autoBudget">Total Budget (₹)</label>
+          <label for="autoMarket">Market Universe</label>
+          <select id="autoMarket">
+            <option value="all" selected>All (NSE + 24/7 Crypto)</option>
+            <option value="crypto">24/7 Crypto + Options</option>
+            <option value="nse">NSE Stocks + F&amp;O</option>
+          </select>
+        </div>
+        <div>
+          <label for="autoBudget">Total Budget</label>
           <input type="number" id="autoBudget" value="100000" min="5000" step="5000" required />
         </div>
         <div>
-          <label for="autoEqSplit">Stocks % / F&amp;O Split</label>
+          <label for="autoEqSplit">Spot % / Options Split</label>
           <select id="autoEqSplit">
-            <option value="0.75" selected>75% Stocks · 25% F&amp;O</option>
-            <option value="0.80">80% Stocks · 20% F&amp;O</option>
-            <option value="0.60">60% Stocks · 40% F&amp;O</option>
-            <option value="1.0">100% Stocks Only</option>
+            <option value="0.75" selected>75% Spot · 25% Options</option>
+            <option value="0.80">80% Spot · 20% Options</option>
+            <option value="0.60">60% Spot · 40% Options</option>
+            <option value="1.0">100% Spot Only</option>
           </select>
         </div>
         <div>
@@ -760,7 +768,7 @@
           </select>
         </div>
         <div>
-          <button type="submit" class="btn-primary" id="buildPortBtn" style="width:100%;">Build Stock + F&amp;O Portfolio</button>
+          <button type="submit" class="btn-primary" id="buildPortBtn" style="width:100%;">Build Portfolio + Options</button>
         </div>
       </form>
       <div id="journalStatus" class="banner hidden"></div>
@@ -1595,7 +1603,12 @@
         const res = await fetch(apiUrl("/autopilot/run"), {
           method: "POST",
           headers: headers(),
-          body: JSON.stringify({ budget_inr: Number(document.getElementById("autoBudget").value || 100000), timeframe: "1h", horizon: 5 }),
+          body: JSON.stringify({
+            budget_inr: Number(document.getElementById("autoBudget").value || 100000),
+            market: document.getElementById("autoMarket").value,
+            timeframe: "1h",
+            horizon: 5,
+          }),
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
@@ -1620,6 +1633,7 @@
           body: JSON.stringify({
             budget_inr: Number(document.getElementById("autoBudget").value),
             equity_split: Number(document.getElementById("autoEqSplit").value),
+            market: document.getElementById("autoMarket").value,
             timeframe: document.getElementById("autoTf").value,
             horizon: 5,
             log_paper_trades: true,

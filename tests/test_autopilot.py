@@ -112,3 +112,29 @@ def test_autopilot_run_and_budgeted_portfolio(tmp_path: Path) -> None:
     assert body["equity_allocated_inr"] <= body["equity_budget_inr"]
     assert body["fno_allocated_inr"] <= body["fno_budget_inr"]
     assert len(body["fno_legs"]) == 1
+
+    mock_deribit = {
+        "instrument": "BTC-26MAR27-60000-C",
+        "option_type": "CE",
+        "strike": 60000.0,
+        "expiry": "26MAR27",
+        "premium": 1200.0,
+        "mark_iv": 62.5,
+        "underlying_price": 59500.0,
+        "open_interest": 500.0,
+    }
+    with patch("app.service.fetch_deribit_atm_option", return_value=mock_deribit):
+        c_res = client.post(
+            "/autopilot/build-portfolio",
+            json={
+                "budget_inr": 100000.0,
+                "equity_split": 0.75,
+                "market": "crypto",
+                "horizon": 5,
+                "timeframe": "1d",
+                "symbols": ["STK_A", "STK_B"],
+                "log_paper_trades": True,
+            },
+        )
+    assert c_res.status_code == 200
+    assert any(l["instrument"] == "BTC-26MAR27-60000-C" for l in c_res.json()["fno_legs"])

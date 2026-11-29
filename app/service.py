@@ -16,6 +16,7 @@ from app.data.features import (
     detect_corporate_action_jumps,
 )
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
+from app.data.crypto_feed import fetch_deribit_atm_option
 from app.data.upstox_feed import UpstoxTickAggregator
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
@@ -1065,12 +1066,24 @@ class EngineService:
             self.reconcile_paper_trades()
         return {"symbols": list(bars_by_sym.keys()), "upserted": upserted}
 
+    def _autopilot_symbols(self, market: str, symbols: list[str] | None) -> list[str]:
+        if symbols:
+            return symbols
+        crypto = list(self.settings.crypto_ws_symbols) or ["BTC-USD", "ETH-USD", "SOL-USD"]
+        if market == "crypto":
+            return crypto
+        nse = self._default_watchlist()
+        if market == "all":
+            return nse + [c for c in crypto if c not in nse]
+        return nse
+
     def run_autopilot_cycle(self, req: AutopilotRunRequest) -> dict[str, Any]:
-        """Reconcile open trades, scan watchlist, and open non-duplicate directional paper trades."""
+        """Reconcile open trades, scan NSE/Crypto watchlist, and open non-duplicate directional paper trades."""
         rec = self.reconcile_paper_trades()
         open_pairs = {(t["symbol"], t["timeframe"]) for t in self.storage.list_paper_trades(status="OPEN", limit=200)}
+        target_syms = self._autopilot_symbols(req.market, req.symbols)
         scan = self.screen_universe(
-            ScreenRequest(symbols=req.symbols, horizon=req.horizon, timeframe=req.timeframe, top_n=20)
+            ScreenRequest(symbols=target_syms, horizon=req.horizon, timeframe=req.timeframe, top_n=20)
         )
         opened: list[dict[str, Any]] = []
         for row in scan.get("results", []):
@@ -1111,8 +1124,15 @@ class EngineService:
         }
 
     def build_autonomous_portfolio(self, req: AutopilotPortfolioRequest) -> dict[str, Any]:
-        """Autonomously allocate a set budget across optimized Stocks + F&O option legs."""
-        eq_syms = req.symbols or [s for s in self._default_watchlist() if not s.startswith("NSE_INDEX|")]
+        """Autonomously allocate a set budget across optimized Stocks/Crypto + F&O/Crypto option legs."""
+        if req.symbols:
+            eq_syms = req.symbols
+        elif req.market == "crypto":
+            eq_syms = list(self.settings.crypto_ws_symbols) or ["BTC-USD", "ETH-USD", "SOL-USD"]
+        elif req.market == "all":
+            eq_syms = [s for s in self._default_watchlist() if not s.startswith("NSE_INDEX|")] + list(self.settings.crypto_ws_symbols)
+        else:
+            eq_syms = [s for s in self._default_watchlist() if not s.startswith("NSE_INDEX|")]
         if len(eq_syms) < 2:
             eq_syms = ["NSE_EQ|INE002A01018", "NSE_EQ|INE467B01029", "NSE_EQ|INE040A01034", "NSE_EQ|INE009A01021"]
 
@@ -1172,54 +1192,86 @@ class EngineService:
         fno_legs: list[dict[str, Any]] = []
         fno_note = ""
         if fno_budget > 0:
-            try:
-                idx_dec = self.make_decision(
-                    symbol=req.fno_underlying, horizon=req.horizon, timeframe=req.timeframe, include_fno=True
-                )
-                chain = self.get_option_chain(req.fno_underlying, window_strikes=3)
-                atm_strike = float(chain["atm_strike"])
-                strikes = chain.get("strikes") or []
-                atm_row = next((r for r in strikes if float(r["strike"]) == atm_strike), strikes[0] if strikes else None)
-                if atm_row:
-                    bias = "CE" if float(idx_dec.get("z_score") or 0.0) >= 0 else "PE"
-                    opt_px = float(atm_row["ce_ltp"] if bias == "CE" else atm_row["pe_ltp"])
-                    if opt_px > 0:
-                        units = max(1, int(fno_budget // opt_px))
-                        opt_cost = round(units * opt_px, 2)
-                        opt_sym = f"{req.fno_underlying}:{int(atm_strike)}{bias}:{chain.get('expiry', '')}"
-                        fno_legs.append(
-                            {
-                                "instrument": opt_sym,
-                                "option_type": bias,
-                                "strike": atm_strike,
-                                "expiry": chain.get("expiry"),
-                                "premium": opt_px,
-                                "units": units,
-                                "allocated_inr": opt_cost,
-                                "delta": atm_row["ce_delta"] if bias == "CE" else atm_row["pe_delta"],
-                                "iv": atm_row["ce_iv"] if bias == "CE" else atm_row["pe_iv"],
-                                "pcr_oi": chain.get("pcr_oi"),
-                                "max_pain": chain.get("max_pain"),
-                            }
-                        )
-                        if req.log_paper_trades and (opt_sym, req.timeframe) not in open_pairs:
+            if req.market in ("crypto", "all"):
+                try:
+                    btc_dec = self.make_decision(
+                        symbol="BTC-USD", horizon=req.horizon, timeframe=req.timeframe, include_fno=False
+                    )
+                    c_bias = "CE" if float(btc_dec.get("z_score") or 0.0) >= 0 else "PE"
+                    c_opt = fetch_deribit_atm_option("BTC", bias=c_bias)
+                    if c_opt and c_opt["premium"] > 0:
+                        c_alloc = fno_budget if req.market == "crypto" else (fno_budget * 0.5)
+                        units = max(1, int(c_alloc // c_opt["premium"]))
+                        c_cost = round(units * c_opt["premium"], 2)
+                        c_sym = c_opt["instrument"]
+                        fno_legs.append({**c_opt, "units": units, "allocated_inr": c_cost})
+                        if req.log_paper_trades and (c_sym, req.timeframe) not in open_pairs:
                             self.storage.log_paper_trade(
-                                symbol=opt_sym,
+                                symbol=c_sym,
                                 timeframe=req.timeframe,
                                 horizon=req.horizon,
-                                action=f"BUY {bias}",
-                                entry_price=opt_px,
-                                stop_loss=round(opt_px * 0.65, 2),
-                                target_price=round(opt_px * 1.60, 2),
-                                position_size_pct=round((opt_cost / req.budget_inr) * 100.0, 2),
-                                confidence_pct=idx_dec["confidence_pct"],
-                                z_score=idx_dec["z_score"],
-                                notes=f"portfolio_fno|alloc_inr={opt_cost:.2f}",
+                                action=f"BUY {c_bias}",
+                                entry_price=c_opt["premium"],
+                                stop_loss=round(c_opt["premium"] * 0.65, 2),
+                                target_price=round(c_opt["premium"] * 1.60, 2),
+                                position_size_pct=round((c_cost / req.budget_inr) * 100.0, 2),
+                                confidence_pct=btc_dec["confidence_pct"],
+                                z_score=btc_dec["z_score"],
+                                notes=f"portfolio_crypto_opt|alloc_inr={c_cost:.2f}",
                             )
-                    else:
-                        fno_note = "ATM option premium is 0 outside market hours."
-            except Exception as exc:
-                fno_note = f"F&O sleeve skipped: {exc}"
+                except Exception as exc:
+                    fno_note = f"Crypto option sleeve skipped: {exc}"
+
+            if req.market in ("nse", "all"):
+                try:
+                    idx_dec = self.make_decision(
+                        symbol=req.fno_underlying, horizon=req.horizon, timeframe=req.timeframe, include_fno=True
+                    )
+                    chain = self.get_option_chain(req.fno_underlying, window_strikes=3)
+                    atm_strike = float(chain["atm_strike"])
+                    strikes = chain.get("strikes") or []
+                    atm_row = next((r for r in strikes if float(r["strike"]) == atm_strike), strikes[0] if strikes else None)
+                    if atm_row:
+                        bias = "CE" if float(idx_dec.get("z_score") or 0.0) >= 0 else "PE"
+                        opt_px = float(atm_row["ce_ltp"] if bias == "CE" else atm_row["pe_ltp"])
+                        if opt_px > 0:
+                            nse_alloc = fno_budget if req.market == "nse" else (fno_budget * 0.5)
+                            units = max(1, int(nse_alloc // opt_px))
+                            opt_cost = round(units * opt_px, 2)
+                            opt_sym = f"{req.fno_underlying}:{int(atm_strike)}{bias}:{chain.get('expiry', '')}"
+                            fno_legs.append(
+                                {
+                                    "instrument": opt_sym,
+                                    "option_type": bias,
+                                    "strike": atm_strike,
+                                    "expiry": chain.get("expiry"),
+                                    "premium": opt_px,
+                                    "units": units,
+                                    "allocated_inr": opt_cost,
+                                    "delta": atm_row["ce_delta"] if bias == "CE" else atm_row["pe_delta"],
+                                    "iv": atm_row["ce_iv"] if bias == "CE" else atm_row["pe_iv"],
+                                    "pcr_oi": chain.get("pcr_oi"),
+                                    "max_pain": chain.get("max_pain"),
+                                }
+                            )
+                            if req.log_paper_trades and (opt_sym, req.timeframe) not in open_pairs:
+                                self.storage.log_paper_trade(
+                                    symbol=opt_sym,
+                                    timeframe=req.timeframe,
+                                    horizon=req.horizon,
+                                    action=f"BUY {bias}",
+                                    entry_price=opt_px,
+                                    stop_loss=round(opt_px * 0.65, 2),
+                                    target_price=round(opt_px * 1.60, 2),
+                                    position_size_pct=round((opt_cost / req.budget_inr) * 100.0, 2),
+                                    confidence_pct=idx_dec["confidence_pct"],
+                                    z_score=idx_dec["z_score"],
+                                    notes=f"portfolio_fno|alloc_inr={opt_cost:.2f}",
+                                )
+                        else:
+                            fno_note = "ATM option premium is 0 outside market hours."
+                except Exception as exc:
+                    fno_note = (fno_note + " " if fno_note else "") + f"NSE F&O sleeve skipped: {exc}"
 
         return {
             "budget_inr": req.budget_inr,
