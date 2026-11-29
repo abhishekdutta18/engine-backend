@@ -209,6 +209,16 @@ class AutopilotPortfolioRequest(BaseModel):
     log_paper_trades: bool = True
 
 
+class LLMScoreRequest(BaseModel):
+    """Asynchronous GroqCloud unstructured-text regime & sentiment scoring request."""
+
+    symbol: str = Field(..., min_length=1)
+    text: str = Field(..., min_length=3, max_length=8000)
+    published_at: str | None = None
+    deep_reasoning: bool = False
+    ttl_hours: float | None = Field(default=None, gt=0.0, le=72.0)
+
+
 class PredictResponse(BaseModel):
     """Unified prediction response preserving mean and variance fields."""
 

@@ -33,6 +33,12 @@ class Settings:
     algo_max_order_value_inr: float = 100000.0
     enable_crypto_ws: bool = True
     crypto_ws_symbols: tuple[str, ...] = ("BTC-USD", "ETH-USD", "SOL-USD")
+    groq_api_key: str | None = None
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    groq_reasoning_model: str = "openai/gpt-oss-120b"
+    groq_timeout_sec: float = 5.0
+    groq_ttl_hours: float = 4.0
+    enable_groq_sidecar: bool = True
 
 
 def load_settings() -> Settings:
@@ -72,4 +78,10 @@ def load_settings() -> Settings:
         crypto_ws_symbols=tuple(
             s.strip() for s in os.getenv("CRYPTO_WS_SYMBOLS", "BTC-USD,ETH-USD,SOL-USD").split(",") if s.strip()
         ),
+        groq_api_key=os.getenv("GROQ_API_KEY") or None,
+        groq_fast_model=os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b"),
+        groq_reasoning_model=os.getenv("GROQ_REASONING_MODEL", "openai/gpt-oss-120b"),
+        groq_timeout_sec=float(os.getenv("GROQ_TIMEOUT_SEC", "5.0")),
+        groq_ttl_hours=float(os.getenv("GROQ_TTL_HOURS", "4.0")),
+        enable_groq_sidecar=os.getenv("ENABLE_GROQ_SIDECAR", "true").lower() in {"1", "true", "yes"},
     )

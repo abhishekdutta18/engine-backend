@@ -21,6 +21,8 @@ def evaluate_decision(
     pcr_oi: float | None = None,
     max_pain: float | None = None,
     atm_implied_move_pct: float | None = None,
+    llm_signal: float = 0.0,
+    llm_veto: bool = False,
 ) -> dict[str, Any]:
     """Convert predictive mean, variance, tail risk, and F&O sentiment into an actionable trade decision."""
     var = max(float(variance), 1e-10)
@@ -61,6 +63,16 @@ def evaluate_decision(
             rationale.append(f"Size scaled down by Adaptive Alpha (var_scale={var_scale:.2f}x)")
     else:
         pos_weight = 0.0
+
+    # Asynchronous Groq LLM regime-veto & bounded exposure modulation (never arithmetic)
+    if llm_veto and action != "HOLD":
+        action = "HOLD"
+        pos_weight = 0.0
+        rationale.append("Groq LLM Regime Veto active: entry overridden to HOLD")
+    elif abs(float(llm_signal)) > 0.05 and action in ("STRONG BUY", "BUY"):
+        mod = 1.0 + 0.20 * float(np.clip(llm_signal, -1.0, 1.0))
+        pos_weight = float(np.clip(pos_weight * mod, 0.02, max_weight))
+        rationale.append(f"Groq LLM sentiment ({llm_signal:+.2f}) modulated size ({mod:.2f}x)")
 
     # Directional risk brackets: SL below entry for long/neutral, above entry for short
     entry = float(last_close)

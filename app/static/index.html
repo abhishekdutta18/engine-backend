@@ -526,6 +526,10 @@
         <div id="confluenceBox" class="banner hidden" style="margin-bottom:8px;"></div>
         <div id="tickTapeBox" class="banner hidden" style="margin-bottom:8px;"></div>
         <div id="journalLogBox" class="banner hidden" style="margin-bottom:12px;"></div>
+        <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center;">
+          <input type="text" id="llmTextInput" placeholder="Optional: Paste headline / RBI / filing text for Groq Regime &amp; Veto check..." style="flex:1;" />
+          <button type="button" class="btn-secondary" id="llmScoreBtn" style="white-space:nowrap;">Groq Regime Check</button>
+        </div>
         <div class="kpi-strip" id="predKpis"></div>
         <div class="charts-grid">
           <div id="bpCandleWrap"></div>
@@ -1132,6 +1136,28 @@
             setStatus(box, err.message, true);
           }
         });
+
+        document.getElementById("llmScoreBtn").onclick = async () => {
+          const txt = document.getElementById("llmTextInput").value.trim();
+          const box = document.getElementById("journalLogBox");
+          if (!txt) {
+            setStatus(box, "Enter headline or filing text to score with Groq.", true);
+            return;
+          }
+          setStatus(box, `Scoring unstructured text for ${sym} via GroqCloud...`);
+          try {
+            const lr = await fetch(apiUrl("/llm/score"), {
+              method: "POST",
+              headers: headers(),
+              body: JSON.stringify({ symbol: sym, text: txt, deep_reasoning: true }),
+            });
+            const ld = await lr.json();
+            if (!lr.ok) throw new Error(ld.detail || `HTTP ${lr.status}`);
+            setStatus(box, `Groq (${ld.model}): signal=${ld.signal_value} · veto=${ld.veto_flag ? "ACTIVE" : "NO"} · conf=${ld.confidence} — ${ld.rationale}`, Boolean(ld.veto_flag));
+          } catch (err) {
+            setStatus(box, err.message, true);
+          }
+        };
         document.getElementById("loadTicksBtn").addEventListener("click", () => {
           const btn = document.getElementById("loadTicksBtn");
           const box = document.getElementById("tickTapeBox");
@@ -1195,6 +1221,28 @@
             setStatus(box, err.message, true);
           }
         });
+
+        document.getElementById("llmScoreBtn").onclick = async () => {
+          const txt = document.getElementById("llmTextInput").value.trim();
+          const box = document.getElementById("journalLogBox");
+          if (!txt) {
+            setStatus(box, "Enter headline or filing text to score with Groq.", true);
+            return;
+          }
+          setStatus(box, `Scoring unstructured text for ${sym} via GroqCloud...`);
+          try {
+            const lr = await fetch(apiUrl("/llm/score"), {
+              method: "POST",
+              headers: headers(),
+              body: JSON.stringify({ symbol: sym, text: txt, deep_reasoning: true }),
+            });
+            const ld = await lr.json();
+            if (!lr.ok) throw new Error(ld.detail || `HTTP ${lr.status}`);
+            setStatus(box, `Groq (${ld.model}): signal=${ld.signal_value} · veto=${ld.veto_flag ? "ACTIVE" : "NO"} · conf=${ld.confidence} — ${ld.rationale}`, Boolean(ld.veto_flag));
+          } catch (err) {
+            setStatus(box, err.message, true);
+          }
+        };
 
         const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [

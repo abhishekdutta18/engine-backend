@@ -134,6 +134,22 @@ class StorageManager:
                 );
                 CREATE INDEX IF NOT EXISTS idx_paper_trades_status
                     ON paper_trades(status, id DESC);
+
+                CREATE TABLE IF NOT EXISTS llm_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    published_at TEXT NOT NULL,
+                    ingested_at TEXT NOT NULL,
+                    scored_at TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    signal_value REAL NOT NULL DEFAULT 0.0,
+                    veto_flag INTEGER NOT NULL DEFAULT 0,
+                    confidence REAL NOT NULL DEFAULT 0.0,
+                    rationale TEXT NOT NULL DEFAULT '',
+                    ttl_expiry TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_llm_signals_sym_time
+                    ON llm_signals(symbol, ingested_at DESC);
                 """
             )
 
@@ -470,3 +486,63 @@ class StorageManager:
                 (status, float(exit_price), float(realized_return_pct), now, int(trade_id)),
             )
             return cur.rowcount > 0
+
+    def save_llm_signal(
+        self,
+        symbol: str,
+        published_at: str,
+        ingested_at: str,
+        scored_at: str,
+        model: str,
+        signal_value: float,
+        veto_flag: bool,
+        confidence: float,
+        rationale: str,
+        ttl_expiry: str,
+    ) -> dict[str, Any]:
+        """Persist a timestamped asynchronous Groq LLM signal record."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO llm_signals(
+                    symbol, published_at, ingested_at, scored_at, model,
+                    signal_value, veto_flag, confidence, rationale, ttl_expiry
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    symbol,
+                    published_at,
+                    ingested_at,
+                    scored_at,
+                    model,
+                    float(signal_value),
+                    1 if veto_flag else 0,
+                    float(confidence),
+                    rationale,
+                    ttl_expiry,
+                ),
+            )
+            row = conn.execute("SELECT * FROM llm_signals WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def load_active_llm_signal(self, symbol: str, as_of_utc: str | None = None) -> dict[str, Any] | None:
+        """Load the latest non-expired LLM signal strictly adhering to ingested_at <= as_of_utc."""
+        now_iso = as_of_utc or datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM llm_signals
+                WHERE symbol = ? AND ingested_at <= ? AND ttl_expiry > ?
+                ORDER BY ingested_at DESC, id DESC
+                LIMIT 1
+                """,
+                (symbol, now_iso, now_iso),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_llm_signals(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List recent Groq LLM sidecar signals newest-first."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM llm_signals ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]

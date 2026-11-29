@@ -28,6 +28,7 @@ from app.schemas import (
     DecisionRequest,
     ExecuteDecisionRequest,
     FeedBatchRequest,
+    LLMScoreRequest,
     LegacyPredictRequest,
     OptimizeRequest,
     PaperTradeRequest,
@@ -195,6 +196,7 @@ def health() -> dict[str, object]:
         "upstox_configured": svc.settings.upstox_access_token is not None,
         "upstox_ws_enabled": svc.settings.enable_upstox_ws,
         "crypto_ws_enabled": svc.settings.enable_crypto_ws,
+        "groq_sidecar_enabled": svc.settings.enable_groq_sidecar and (svc.settings.groq_api_key is not None),
         "upstox_token_status": tok,
         "cpu_threads": svc.settings.cpu_threads,
     }
@@ -406,6 +408,18 @@ def autopilot_build_portfolio(req: AutopilotPortfolioRequest) -> dict[str, objec
         return get_service().build_autonomous_portfolio(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/llm/score")
+async def llm_score(req: LLMScoreRequest) -> dict[str, object]:
+    """Score news/filing/macro text via async GroqCloud sidecar and persist with TTL."""
+    return await get_service().score_llm_text(req)
+
+
+@app.get("/llm/signals")
+def llm_signals(symbol: str | None = None, limit: int = 50) -> dict[str, object]:
+    """List recent Groq LLM sidecar signals and active TTL-decayed signal for a symbol."""
+    return get_service().get_llm_signals(symbol=symbol, limit=max(1, min(limit, 200)))
 
 
 @app.post("/optimize")

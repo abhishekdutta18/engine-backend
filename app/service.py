@@ -22,6 +22,7 @@ from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
 from app.models.decision import combine_timeframe_decisions, evaluate_decision
 from app.models.ensemble import combine_forecasts
+from app.models.llm_worker import GroqRegimeSidecar, compute_decayed_llm_signal
 from app.models.options import analyze_option_chain
 from app.models.stationarity import check_stationarity, detect_drift
 from app.models.timesfm_forecaster import TimesFMForecaster
@@ -34,6 +35,7 @@ from app.schemas import (
     ConfluenceRequest,
     ExecuteDecisionRequest,
     FeedBatchRequest,
+    LLMScoreRequest,
     OptimizeRequest,
     PaperTradeRequest,
     ScreenRequest,
@@ -52,6 +54,13 @@ class EngineService:
         self.tick_aggregator = UpstoxTickAggregator()
         self._last_tick_reconcile_ts = 0.0
         self.auto_corrector = AutoCorrector()
+        self.llm_sidecar = GroqRegimeSidecar(
+            api_key=self.settings.groq_api_key,
+            fast_model=self.settings.groq_fast_model,
+            reasoning_model=self.settings.groq_reasoning_model,
+            timeout_sec=self.settings.groq_timeout_sec,
+            default_ttl_hours=self.settings.groq_ttl_hours,
+        )
         self.timesfm = TimesFMForecaster(
             enabled=self.settings.enable_timesfm,
             model_id=self.settings.timesfm_model_id,
@@ -557,6 +566,8 @@ class EngineService:
         last_close = float((pred.get("forecast_band") or {}).get("last_close") or 0.0)
         aa = (pred.get("components") or {}).get("adaptive_alpha") or {}
         fno_ctx = self._fetch_fno_context(symbol) if include_fno else None
+        llm_rec = self.storage.load_active_llm_signal(symbol) if self.settings.enable_groq_sidecar else None
+        llm_sig, llm_veto, llm_meta = compute_decayed_llm_signal(llm_rec)
         dec = evaluate_decision(
             mean=pred["mean"],
             variance=pred["variance"],
@@ -571,8 +582,32 @@ class EngineService:
             pcr_oi=fno_ctx.get("pcr_oi") if fno_ctx else None,
             max_pain=fno_ctx.get("max_pain") if fno_ctx else None,
             atm_implied_move_pct=fno_ctx.get("atm_implied_move_pct") if fno_ctx else None,
+            llm_signal=llm_sig,
+            llm_veto=llm_veto,
         )
-        return {"symbol": symbol, "horizon": horizon, "timeframe": timeframe, **dec}
+        out = {"symbol": symbol, "horizon": horizon, "timeframe": timeframe, **dec}
+        if llm_meta is not None:
+            out["llm_context"] = llm_meta
+        return out
+
+    async def score_llm_text(self, req: LLMScoreRequest) -> dict[str, Any]:
+        """Asynchronously score unstructured news/filing via Groq sidecar and persist to SQLite."""
+        scored = await self.llm_sidecar.score_text(
+            symbol=req.symbol,
+            text=req.text,
+            published_at=req.published_at,
+            deep_reasoning=req.deep_reasoning,
+            ttl_hours=req.ttl_hours,
+        )
+        return self.storage.save_llm_signal(**scored)
+
+    def get_llm_signals(self, symbol: str | None = None, limit: int = 50) -> dict[str, Any]:
+        """Return active decayed signal for a symbol (if given) and recent Groq sidecar records."""
+        active = None
+        if symbol:
+            rec = self.storage.load_active_llm_signal(symbol)
+            _, _, active = compute_decayed_llm_signal(rec)
+        return {"active": active, "signals": self.storage.list_llm_signals(limit=limit)}
 
     def sync_watchlist(
         self,
