@@ -60,6 +60,15 @@ NSE_OPTION_SL_FRACTION = 0.65
 NSE_OPTION_TARGET_MULTIPLE = 1.60
 
 
+def _assert_upstox_tradeable(symbol: str) -> None:
+    """Upstox routes only NSE/BSE instruments; crypto spot and Deribit options are USD-quoted and unroutable."""
+    if is_crypto_symbol(symbol):
+        raise ValueError(
+            f"{symbol} is a crypto instrument and cannot be ordered through Upstox; "
+            "track it in the paper journal or the autopilot crypto sleeve instead"
+        )
+
+
 class EngineService:
     """Coordinates data ingestion, drift-gated retraining, prediction, and optimization."""
 
@@ -1063,6 +1072,7 @@ class EngineService:
         token = req.instrument_token.strip()
         if not token:
             raise ValueError("instrument_token must not be empty")
+        _assert_upstox_tradeable(token)
         if req.disclosed_quantity > req.quantity:
             raise ValueError("disclosed_quantity cannot exceed quantity")
         if req.order_type in ("MARKET", "SL-M") and req.price > 0:
@@ -1161,6 +1171,7 @@ class EngineService:
 
     def execute_decision_order(self, req: ExecuteDecisionRequest) -> dict[str, Any]:
         """Convert a Decision Engine signal into an auto-sized Upstox V3 order (dry-run by default)."""
+        _assert_upstox_tradeable(req.symbol.strip())
         dec = self.make_decision(
             symbol=req.symbol, horizon=req.horizon, timeframe=req.timeframe, include_fno=True
         )

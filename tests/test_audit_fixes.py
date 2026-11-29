@@ -300,3 +300,21 @@ def test_reconcile_ignores_pre_entry_same_day_bar_and_fills_gap_down(tmp_path: P
     assert closed["exit_price"] == pytest.approx(90.0)
     round_trip_pct = (svc.settings.transaction_cost_bps + svc.settings.slippage_bps) / 100.0
     assert closed["realized_return_pct"] == pytest.approx(-10.0 - round_trip_pct, abs=0.01)
+
+
+# 7. Upstox order routes refuse crypto instruments ------------------------------------------------
+
+
+@pytest.mark.parametrize("symbol", ["BTC-USD", "ETH-USD", "BTC-26MAR27-60000-C"])
+def test_upstox_order_routes_reject_crypto_before_sizing(tmp_path: Path, symbol: str) -> None:
+    client = _build_test_client(tmp_path)
+    with patch("app.service.EngineService.make_decision") as make_decision:
+        res = client.post("/algo/execute-decision", json={"symbol": symbol, "capital_inr": 50000, "dry_run": True})
+    assert res.status_code == 400
+    assert "Upstox" in res.json()["detail"]
+    # Rejected up front: no decision is computed, so no USD price is ever sized against an INR budget
+    make_decision.assert_not_called()
+
+    order = client.post("/algo/order", json={**LIMIT_ORDER, "instrument_token": symbol, "dry_run": True})
+    assert order.status_code == 400
+    assert "Upstox" in order.json()["detail"]
