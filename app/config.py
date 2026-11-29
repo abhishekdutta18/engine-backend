@@ -40,6 +40,9 @@ class Settings:
     groq_ttl_hours: float = 4.0
     enable_groq_sidecar: bool = True
     usd_inr_rate: float = 85.0
+    # "strict": every protected route needs ENGINE_API_KEY. "prototype": analysis, paper trading, dry-run
+    # orders and LLM scoring are keyless; live orders, cancels, kill switch and broker account still need it.
+    auth_mode: str = "strict"
 
 
 def load_settings() -> Settings:
@@ -86,7 +89,19 @@ def load_settings() -> Settings:
         groq_ttl_hours=float(os.getenv("GROQ_TTL_HOURS", "4.0")),
         enable_groq_sidecar=os.getenv("ENABLE_GROQ_SIDECAR", "true").lower() in {"1", "true", "yes"},
         usd_inr_rate=_positive_float(os.getenv("USD_INR_RATE"), default=85.0),
+        auth_mode=_auth_mode(os.getenv("ENGINE_AUTH_MODE")),
     )
+
+
+AUTH_MODES = ("strict", "prototype")
+
+
+def _auth_mode(raw: str | None) -> str:
+    """Parse ENGINE_AUTH_MODE, defaulting to strict and refusing unknown values instead of guessing."""
+    value = (raw or "strict").strip().lower()
+    if value not in AUTH_MODES:
+        raise ValueError(f"ENGINE_AUTH_MODE must be one of {AUTH_MODES}, got {raw!r}")
+    return value
 
 
 def _positive_float(raw: str | None, default: float) -> float:

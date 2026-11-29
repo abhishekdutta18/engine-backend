@@ -928,7 +928,7 @@
         const d = await r.json();
         if (!r.ok) throw new Error();
         dot.className = "dot ok";
-        txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"} · Auth:${d.auth_required ? "ON" : "OFF"}${d.trading_halted ? " · TRADING HALTED" : ""}`;
+        txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"} · Auth:${!d.auth_required ? "OFF" : (d.auth_mode === "prototype" ? "PROTOTYPE" : "ON")}${d.trading_halted ? " · TRADING HALTED" : ""}`;
         const tfmEl = document.getElementById("timesfmBadge");
         if (tfmEl) tfmEl.textContent = `TimesFM 2.5: ${d.timesfm_enabled ? "ON" : "OFF"}`;
         const ts = d.upstox_token_status || {};
@@ -1787,6 +1787,11 @@
       const badge = document.getElementById("algoKillBadge");
       try {
         const res = await fetch(apiUrl("/algo/account"), { headers: authHeaders() });
+        if (res.status === 401) {
+          badge.textContent = "BROKER ACCOUNT LOCKED";
+          setStatus(status, "Broker funds, positions and holdings need the API key (header field). Dry-run orders work without it.", true);
+          return;
+        }
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         badge.textContent = d.trading_halted

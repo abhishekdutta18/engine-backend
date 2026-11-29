@@ -71,18 +71,45 @@ def get_catalog() -> InstrumentCatalog:
     return InstrumentCatalog(cache_path=svc.settings.db_path.parent / "instruments_cache.json")
 
 
+def _is_prototype() -> bool:
+    return get_service().settings.auth_mode == "prototype"
+
+
 def require_api_key(request: Request) -> None:
-    """Dependency: enforce ENGINE_API_KEY on protected routes whenever it is configured."""
+    """Dependency for analysis/paper routes: key enforced when configured; open in prototype mode."""
+    if _is_prototype():
+        return
+    check_api_key(request.headers, get_service().settings.api_key)
+
+
+def require_private_key(request: Request) -> None:
+    """Dependency for broker account data and the kill switch: key enforced when configured, in every mode."""
     check_api_key(request.headers, get_service().settings.api_key)
 
 
 def require_execution_key(request: Request) -> None:
-    """Dependency: order/LLM routes require ENGINE_API_KEY and are disabled (503) when it is unset."""
+    """Dependency for order cancels: key required in every mode, and disabled (503) when it is unset."""
+    check_execution_key(request.headers, get_service().settings.api_key)
+
+
+def require_scoring_key(request: Request) -> None:
+    """Dependency for Groq scoring (spends API quota): execution-level key, open in prototype mode."""
+    if _is_prototype():
+        return
+    check_execution_key(request.headers, get_service().settings.api_key)
+
+
+def guard_order(request: Request, dry_run: bool) -> None:
+    """Order routes: prototype mode lets dry runs through keyless; live orders always need the key."""
+    if dry_run and _is_prototype():
+        return
     check_execution_key(request.headers, get_service().settings.api_key)
 
 
 AUTH = [Depends(require_api_key)]
+PRIVATE_AUTH = [Depends(require_private_key)]
 EXEC_AUTH = [Depends(require_execution_key)]
+SCORING_AUTH = [Depends(require_scoring_key)]
 
 
 async def _persist_live_state_loop(svc: EngineService, stop_event: asyncio.Event) -> None:
@@ -193,6 +220,7 @@ def health() -> dict[str, object]:
         "crypto_ws_enabled": svc.settings.enable_crypto_ws,
         "groq_sidecar_enabled": svc.settings.enable_groq_sidecar and (svc.settings.groq_api_key is not None),
         "auth_required": svc.settings.api_key is not None,
+        "auth_mode": svc.settings.auth_mode,
         "trading_halted": svc.runtime_trading_halted,
         "upstox_token_status": tok,
         "cpu_threads": svc.settings.cpu_threads,
@@ -472,21 +500,22 @@ def _order_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
-@app.get("/algo/account", dependencies=AUTH)
+@app.get("/algo/account", dependencies=PRIVATE_AUTH)
 def algo_account() -> dict[str, object]:
     """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
     return get_service().get_algo_account()
 
 
-@app.post("/algo/kill-switch", dependencies=AUTH)
+@app.post("/algo/kill-switch", dependencies=PRIVATE_AUTH)
 def algo_kill_switch(req: KillSwitchRequest) -> dict[str, object]:
     """Halt (or resume) all new live orders immediately; optionally cancel open broker orders."""
     return get_service().set_trading_halted(halted=req.halted, cancel_open=req.cancel_open)
 
 
-@app.post("/algo/order", dependencies=EXEC_AUTH)
-def algo_place_order(req: AlgoOrderRequest) -> dict[str, object]:
+@app.post("/algo/order")
+def algo_place_order(req: AlgoOrderRequest, request: Request) -> dict[str, object]:
     """Dry-run or execute an Upstox V3 order (requires ALGO_LIVE_TRADING=true and confirm_live=true for live)."""
+    guard_order(request, req.dry_run)
     try:
         return get_service().place_algo_order(req)
     except (ValueError, TradingHaltedError, requests.RequestException) as exc:
@@ -505,16 +534,17 @@ def algo_cancel_order(order_id: str, confirm_live: bool = False) -> dict[str, ob
         raise _order_http_error(exc) from exc
 
 
-@app.post("/algo/execute-decision", dependencies=EXEC_AUTH)
-def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
+@app.post("/algo/execute-decision")
+def algo_execute_decision(req: ExecuteDecisionRequest, request: Request) -> dict[str, object]:
     """Auto-size and dry-run/place an Upstox V3 order from the Decision Engine."""
+    guard_order(request, req.dry_run)
     try:
         return get_service().execute_decision_order(req)
     except (ValueError, TradingHaltedError, requests.RequestException) as exc:
         raise _order_http_error(exc) from exc
 
 
-@app.post("/llm/score", dependencies=EXEC_AUTH)
+@app.post("/llm/score", dependencies=SCORING_AUTH)
 async def llm_score(req: LLMScoreRequest) -> dict[str, object]:
     """Score news/filing/macro text via async GroqCloud sidecar and persist successful scores with TTL."""
     return await get_service().score_llm_text(req)
