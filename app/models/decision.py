@@ -52,15 +52,16 @@ def evaluate_decision(
         else:
             rationale.append(f"Signal (z={z_score:.2f}) within {cost_bps:.0f} bps cost/noise band")
 
-    # Fractional (Half) Kelly long position sizing, penalized by AA var_scale & non-stationarity
+    # Half-Kelly on the cost-adjusted edge. `variance` already includes the Adaptive Alpha var_scale
+    # calibration (AutoCorrector.apply), so var_scale is reported but not applied a second time.
     if action in ("STRONG BUY", "BUY"):
-        raw_kelly = 0.5 * (mean / var)
-        penalty = (1.0 / max(float(var_scale), 1.0)) * (1.0 if is_stationary else 0.5)
+        raw_kelly = 0.5 * ((mean - cost_rate) / var)
+        penalty = 1.0 if is_stationary else 0.5
         pos_weight = float(np.clip(raw_kelly * penalty, 0.02, max_weight))
         if not is_stationary:
             rationale.append("Size halved: return series failed strict stationarity gate")
         if var_scale > 1.25:
-            rationale.append(f"Size scaled down by Adaptive Alpha (var_scale={var_scale:.2f}x)")
+            rationale.append(f"Adaptive Alpha widened variance (var_scale={var_scale:.2f}x), reducing size")
     else:
         pos_weight = 0.0
 

@@ -56,7 +56,11 @@ def test_live_tick_mtm_and_target_hit_reconciliation(tmp_path: Path) -> None:
     rec = client.post("/journal/reconcile", json={"symbol": "TICK_AUTOPILOT"}).json()
     assert rec["summary"]["open_count"] == 0
     assert rec["summary"]["target_hits"] == 1
-    assert rec["summary"]["total_realized_pnl_inr"] == 1200.0
+    # Gross +6% of 20,000 = +1200 INR, minus round-trip cost (fees + slippage) on the allocation
+    from app.main import get_service
+
+    cost_bps = get_service()._round_trip_cost_bps()
+    assert rec["summary"]["total_realized_pnl_inr"] == round(1200.0 - 20000.0 * cost_bps / 10000.0, 2)
 
 
 def test_autopilot_run_and_budgeted_portfolio(tmp_path: Path) -> None:
@@ -93,25 +97,62 @@ def test_autopilot_run_and_budgeted_portfolio(tmp_path: Path) -> None:
         "atm_strike": 25000.0,
         "atm_straddle": 300.0,
         "atm_implied_move_pct": 0.012,
-        "strikes": [{"strike": 25000.0, "ce_ltp": 160.0, "pe_ltp": 140.0, "ce_delta": 0.52, "pe_delta": -0.48, "ce_iv": 13.5, "pe_iv": 14.0}],
+        "strikes": [
+            {
+                "strike": 25000.0,
+                "ce_ltp": 160.0,
+                "pe_ltp": 140.0,
+                "ce_delta": 0.52,
+                "pe_delta": -0.48,
+                "ce_iv": 13.5,
+                "pe_iv": 14.0,
+                "ce_instrument_key": "NSE_FO|50001",
+                "pe_instrument_key": "NSE_FO|50002",
+            }
+        ],
     }
-    with patch("app.service.EngineService.get_option_chain", return_value=mock_chain):
-        port_res = client.post(
-            "/autopilot/build-portfolio",
-            json={
-                "budget_inr": 100000.0,
-                "equity_split": 0.75,
-                "horizon": 5,
-                "timeframe": "1d",
-                "symbols": ["STK_A", "STK_B"],
-                "log_paper_trades": True,
-            },
-        )
+    lot_size = 75
+    portfolio_req = {
+        "budget_inr": 100000.0,
+        "equity_split": 0.75,
+        "horizon": 5,
+        "timeframe": "1d",
+        "symbols": ["STK_A", "STK_B"],
+        "log_paper_trades": True,
+    }
+    from app.service import EngineService
+
+    real_make_decision = EngineService.make_decision
+
+    def bullish_underlying(self, symbol, *args, **kwargs):
+        dec = real_make_decision(self, symbol, *args, **kwargs)
+        if symbol in {"NSE_INDEX|Nifty 50", "BTC-USD"}:
+            return {**dec, "action": "BUY", "z_score": 0.8}
+        return dec
+
+    with patch("app.service.EngineService.get_option_chain", return_value=mock_chain), patch(
+        "app.data.upstox_feed.UpstoxFeedClient.fetch_option_lot_size", return_value=lot_size
+    ):
+        hold_res = client.post("/autopilot/build-portfolio", json={**portfolio_req, "log_paper_trades": False})
+        with patch("app.service.EngineService.make_decision", bullish_underlying):
+            port_res = client.post("/autopilot/build-portfolio", json=portfolio_req)
+
     assert port_res.status_code == 200
     body = port_res.json()
     assert body["equity_allocated_inr"] <= body["equity_budget_inr"]
     assert body["fno_allocated_inr"] <= body["fno_budget_inr"]
     assert len(body["fno_legs"]) == 1
+    leg = body["fno_legs"][0]
+    # Sized in whole exchange lots and keyed by the real Upstox instrument, never a synthetic label
+    assert leg["instrument_key"] == "NSE_FO|50001"
+    assert leg["units"] == leg["lots"] * lot_size and leg["lots"] >= 1
+    assert leg["allocated_inr"] == round(leg["units"] * 160.0, 2)
+
+    # A HOLD on the underlying never buys premium; the skip is explained in fno_note
+    hold_body = hold_res.json()
+    assert hold_res.status_code == 200
+    assert hold_body["fno_legs"] == []
+    assert "HOLD" in hold_body["fno_note"]
 
     mock_deribit = {
         "instrument": "BTC-26MAR27-60000-C",
@@ -123,18 +164,21 @@ def test_autopilot_run_and_budgeted_portfolio(tmp_path: Path) -> None:
         "underlying_price": 59500.0,
         "open_interest": 500.0,
     }
-    with patch("app.service.fetch_deribit_atm_option", return_value=mock_deribit):
-        c_res = client.post(
-            "/autopilot/build-portfolio",
-            json={
-                "budget_inr": 100000.0,
-                "equity_split": 0.75,
-                "market": "crypto",
-                "horizon": 5,
-                "timeframe": "1d",
-                "symbols": ["STK_A", "STK_B"],
-                "log_paper_trades": True,
-            },
-        )
+    crypto_req = {**portfolio_req, "market": "crypto"}
+    with patch("app.service.fetch_deribit_atm_option", return_value=mock_deribit), patch(
+        "app.service.EngineService.make_decision", bullish_underlying
+    ):
+        small_res = client.post("/autopilot/build-portfolio", json={**crypto_req, "log_paper_trades": False})
+        c_res = client.post("/autopilot/build-portfolio", json={**crypto_req, "budget_inr": 500000.0})
+
+    # Deribit premium is USD: $1,200 x USD_INR_RATE (85) = Rs 102,000 > the Rs 25,000 F&O sleeve
+    assert small_res.status_code == 200
+    assert small_res.json()["fno_legs"] == []
+    assert "budget" in small_res.json()["fno_note"]
+
     assert c_res.status_code == 200
-    assert any(l["instrument"] == "BTC-26MAR27-60000-C" for l in c_res.json()["fno_legs"])
+    c_body = c_res.json()
+    btc_leg = next(l for l in c_body["fno_legs"] if l["instrument"] == "BTC-26MAR27-60000-C")
+    assert btc_leg["currency"] == "USD"
+    assert btc_leg["allocated_inr"] == 1200.0 * c_body["usd_inr_rate"]
+    assert btc_leg["allocated_inr"] <= c_body["fno_budget_inr"]

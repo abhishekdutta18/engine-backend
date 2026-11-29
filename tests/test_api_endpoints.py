@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -11,8 +13,16 @@ from app.config import Settings
 from app.service import EngineService
 from tests.conftest import make_synthetic_ohlcv
 
+TEST_API_KEY = "test-engine-key"
 
-def _build_test_client(tmp_path: Path, api_key: str | None = None) -> TestClient:
+
+def _build_test_client(
+    tmp_path: Path,
+    api_key: str | None = TEST_API_KEY,
+    send_key: bool = True,
+    **overrides: Any,
+) -> TestClient:
+    """Build an isolated TestClient; sends X-API-Key by default when an api_key is configured."""
     settings = Settings(
         db_path=tmp_path / "test_engine.db",
         upstox_access_token=None,
@@ -33,12 +43,15 @@ def _build_test_client(tmp_path: Path, api_key: str | None = None) -> TestClient
         transaction_cost_bps=10.0,
         slippage_bps=5.0,
     )
+    if overrides:
+        settings = dataclasses.replace(settings, **overrides)
     svc = EngineService(settings=settings)
     if hasattr(main_mod.get_service, "cache_clear"):
         main_mod.get_service.cache_clear()
     main_mod.app.dependency_overrides = {}
     main_mod.get_service = lambda: svc  # type: ignore[assignment]
-    return TestClient(main_mod.app)
+    headers = {"X-API-Key": api_key} if (api_key and send_key) else {}
+    return TestClient(main_mod.app, headers=headers)
 
 
 def test_legacy_and_quant_api_flow(tmp_path: Path) -> None:

@@ -64,9 +64,14 @@ def test_timesfm_forecaster_quantiles_with_mock_backend() -> None:
     res = forecaster.forecast_returns(np.random.default_rng(1).normal(0, 0.01, 100), horizon=2)
     assert res is not None
     assert np.isclose(res.mean, 0.004)
-    assert np.isclose(res.q10, -0.020)
-    assert np.isclose(res.q90, 0.028)
-    assert res.variance > 0
+    # Per-step variance from the q10..q90 band, summed over the horizon (sqrt(h) widening),
+    # not the per-step quantiles summed linearly.
+    z = 1.2815515655446004
+    step_var = (0.024 / (2.0 * z)) ** 2
+    assert np.isclose(res.variance, 2.0 * step_var)
+    assert np.isclose(res.q10, 0.004 - z * np.sqrt(2.0 * step_var))
+    assert np.isclose(res.q90, 0.004 + z * np.sqrt(2.0 * step_var))
+    assert res.q90 - res.q10 < 2 * (0.014 - (-0.010))
 
 
 def test_adaptive_alpha_auto_corrector_reconciles_and_calibrates() -> None:
