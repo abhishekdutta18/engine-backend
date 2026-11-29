@@ -16,7 +16,7 @@ from app.data.features import (
     detect_corporate_action_jumps,
 )
 from app.data.market_feed import MarketFeedRouter, sanitize_ohlcv
-from app.data.crypto_feed import fetch_deribit_atm_option
+from app.data.crypto_feed import fetch_deribit_atm_option, fetch_deribit_instrument_price
 from app.data.upstox_feed import UpstoxTickAggregator
 from app.models.auto_corrector import AdaptiveState, AutoCorrector
 from app.models.bayesian_model import BayesianReturnModel
@@ -761,6 +761,11 @@ class EngineService:
         ticks = self.tick_aggregator.get_ticks(symbol=symbol, limit=1).get(symbol) or []
         if ticks:
             return float(ticks[0]["ltp"])
+        if symbol.startswith(("BTC-", "ETH-")) and (symbol.endswith("-C") or symbol.endswith("-P")):
+            try:
+                return fetch_deribit_instrument_price(symbol)
+            except Exception:
+                return None
         df = self.storage.load_bars(self._storage_symbol(symbol, timeframe), limit=1)
         if not df.empty:
             return float(df["close"].iloc[-1])

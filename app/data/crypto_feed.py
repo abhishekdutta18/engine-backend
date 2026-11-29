@@ -107,3 +107,16 @@ def fetch_deribit_atm_option(currency: str = "BTC", bias: str = "CE", timeout: f
         "underlying_price": round(spot, 2),
         "open_interest": float(best.get("open_interest") or 0.0),
     }
+
+
+def fetch_deribit_instrument_price(instrument_name: str, timeout: float = 5.0) -> float | None:
+    """Fetch live 24/7 USD mark price for a specific Deribit option instrument."""
+    url = "https://www.deribit.com/api/v2/public/ticker"
+    resp = requests.get(url, params={"instrument_name": instrument_name}, timeout=timeout)
+    resp.raise_for_status()
+    res = resp.json().get("result") or {}
+    mark = float(res.get("mark_price") or 0.0)
+    spot = float(res.get("underlying_price") or 0.0)
+    if mark > 0 and spot > 0:
+        return round(mark * spot, 2)
+    return None
