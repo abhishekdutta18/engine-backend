@@ -20,6 +20,8 @@ from app.data.upstox_feed import parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
 from app.schemas import (
     AlgoOrderRequest,
+    AutopilotPortfolioRequest,
+    AutopilotRunRequest,
     BacktestRequest,
     ConfluenceRequest,
     DecisionRequest,
@@ -348,6 +350,21 @@ def ingest_ticks(payload: dict[str, object]) -> dict[str, object]:
     if not isinstance(feeds, dict):
         raise HTTPException(status_code=400, detail="Expected JSON object of {symbol: feed_entry}")
     return get_service().ingest_ticks(feeds)
+
+
+@app.post("/autopilot/run")
+def autopilot_run(req: AutopilotRunRequest) -> dict[str, object]:
+    """Run one autonomous paper-trading scan, entry, and tick reconciliation cycle."""
+    return get_service().run_autopilot_cycle(req)
+
+
+@app.post("/autopilot/build-portfolio")
+def autopilot_build_portfolio(req: AutopilotPortfolioRequest) -> dict[str, object]:
+    """Autonomously allocate a set budget across optimized Stocks + F&O option legs."""
+    try:
+        return get_service().build_autonomous_portfolio(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/optimize")

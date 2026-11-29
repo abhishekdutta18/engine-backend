@@ -1,0 +1,9 @@
+[Unit]
+Description=Run BlogsPro Quant Autopilot every 15 min during NSE market hours (09:15-15:45 IST)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 03..10:00/15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

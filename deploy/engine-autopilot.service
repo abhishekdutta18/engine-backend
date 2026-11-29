@@ -1,0 +1,10 @@
+[Unit]
+Description=BlogsPro Quant Engine Autonomous Paper-Trading Autopilot
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/engine-backend
+EnvironmentFile=/home/ubuntu/engine-backend/.env
+ExecStart=/home/ubuntu/engine-backend/.venv/bin/python /home/ubuntu/engine-backend/scripts/autopilot.py

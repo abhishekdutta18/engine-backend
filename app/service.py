@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import time
 from typing import Any
 
 import numpy as np
@@ -26,6 +28,8 @@ from app.models.volatility import estimate_conditional_volatility
 from app.portfolio.optimizer import optimize_portfolio
 from app.schemas import (
     AlgoOrderRequest,
+    AutopilotPortfolioRequest,
+    AutopilotRunRequest,
     ConfluenceRequest,
     ExecuteDecisionRequest,
     FeedBatchRequest,
@@ -45,6 +49,7 @@ class EngineService:
         self.storage = StorageManager(self.settings.db_path)
         self.feed_router = MarketFeedRouter(upstox_token=self.settings.upstox_access_token)
         self.tick_aggregator = UpstoxTickAggregator()
+        self._last_tick_reconcile_ts = 0.0
         self.auto_corrector = AutoCorrector()
         self.timesfm = TimesFMForecaster(
             enabled=self.settings.enable_timesfm,
@@ -707,8 +712,26 @@ class EngineService:
             notes=req.notes,
         )
 
+    @staticmethod
+    def _trade_notional_inr(trade: dict[str, Any], default_budget: float = 100000.0) -> float:
+        notes = str(trade.get("notes") or "")
+        m = re.search(r"alloc_inr=([0-9]+(?:\.[0-9]+)?)", notes)
+        if m:
+            return float(m.group(1))
+        size_pct = float(trade.get("position_size_pct") or 0.0)
+        return default_budget * (max(size_pct, 5.0) / 100.0)
+
+    def _latest_ltp_for_trade(self, symbol: str, timeframe: str) -> float | None:
+        ticks = self.tick_aggregator.get_ticks(symbol=symbol, limit=1).get(symbol) or []
+        if ticks:
+            return float(ticks[0]["ltp"])
+        df = self.storage.load_bars(self._storage_symbol(symbol, timeframe), limit=1)
+        if not df.empty:
+            return float(df["close"].iloc[-1])
+        return None
+
     def get_paper_journal(self, status: str | None = None, limit: int = 100) -> dict[str, Any]:
-        """Return paper trades and realized hit-rate summary."""
+        """Return paper trades with live tick mark-to-market unrealized and realized P&L."""
         trades = self.storage.list_paper_trades(status=status, limit=limit)
         closed = [t for t in trades if t["status"] in ("TARGET_HIT", "SL_HIT", "CLOSED")]
         hits = [t for t in closed if t["status"] == "TARGET_HIT"]
@@ -720,6 +743,27 @@ class EngineService:
             if closed
             else 0.0
         )
+
+        total_realized_pnl = 0.0
+        total_unrealized_pnl = 0.0
+        for t in trades:
+            notional = self._trade_notional_inr(t)
+            if t["status"] == "OPEN":
+                ltp = self._latest_ltp_for_trade(t["symbol"], t["timeframe"])
+                if ltp is not None and float(t["entry_price"]) > 0:
+                    entry = float(t["entry_price"])
+                    is_long = float(t["target_price"]) >= entry
+                    ret_pct = ((ltp / entry) - 1.0) * 100.0 if is_long else ((entry - ltp) / entry) * 100.0
+                    pnl_inr = notional * (ret_pct / 100.0)
+                    t["ltp"] = round(ltp, 2)
+                    t["unrealized_return_pct"] = round(ret_pct, 2)
+                    t["unrealized_pnl_inr"] = round(pnl_inr, 2)
+                    total_unrealized_pnl += pnl_inr
+            elif t.get("realized_return_pct") is not None:
+                pnl_inr = notional * (float(t["realized_return_pct"]) / 100.0)
+                t["realized_pnl_inr"] = round(pnl_inr, 2)
+                total_realized_pnl += pnl_inr
+
         return {
             "summary": {
                 "total": len(trades),
@@ -729,39 +773,77 @@ class EngineService:
                 "sl_hits": len(sl_hits),
                 "win_rate_pct": win_rate,
                 "avg_return_pct": avg_ret,
+                "total_realized_pnl_inr": round(total_realized_pnl, 2),
+                "total_unrealized_pnl_inr": round(total_unrealized_pnl, 2),
+                "net_pnl_inr": round(total_realized_pnl + total_unrealized_pnl, 2),
             },
             "trades": trades,
         }
 
     def reconcile_paper_trades(self, symbol: str | None = None) -> dict[str, Any]:
-        """Check open paper trades against subsequent OHLCV high/low bars for Target or SL hits."""
+        """Check open paper trades against OHLCV bars and live buffered ticks for Target/SL hits."""
         open_trades = self.storage.list_paper_trades(status="OPEN", limit=200)
         reconciled = 0
         for t in open_trades:
             if symbol and t["symbol"] != symbol:
-                continue
-            store_sym = self._storage_symbol(t["symbol"], t["timeframe"])
-            df = self.storage.load_bars(store_sym, limit=60)
-            if df.empty:
-                continue
-
-            if t["timeframe"] == "1d":
-                open_date = str(t["opened_at"])[:10]
-                sub = df[df["ts"].astype(str) >= open_date]
-            else:
-                open_utc = pd.to_datetime(t["opened_at"], utc=True, errors="coerce")
-                bar_utc = pd.to_datetime(df["ts"], utc=True, errors="coerce")
-                if pd.notna(open_utc):
-                    sub = df[bar_utc >= open_utc]
-                else:
-                    sub = df.tail(1)
-            if sub.empty:
                 continue
 
             entry = float(t["entry_price"])
             sl = float(t["stop_loss"])
             tgt = float(t["target_price"])
             is_long = tgt >= entry
+            closed_now = False
+
+            # 1. Check live buffered exchange ticks >= opened_at
+            open_utc = pd.to_datetime(t["opened_at"], utc=True, errors="coerce")
+            live_ticks = self.tick_aggregator.get_ticks(symbol=t["symbol"], limit=50).get(t["symbol"]) or []
+            for tk in reversed(live_ticks):
+                tk_utc = pd.to_datetime(tk.get("ts"), utc=True, errors="coerce")
+                if pd.notna(open_utc) and pd.notna(tk_utc) and tk_utc < open_utc:
+                    continue
+                px = float(tk["ltp"])
+                if is_long:
+                    if px <= sl:
+                        ret_pct = -abs(((sl / entry) - 1.0) * 100.0)
+                        if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
+                            reconciled += 1
+                        closed_now = True
+                        break
+                    if px >= tgt:
+                        ret_pct = abs(((tgt / entry) - 1.0) * 100.0)
+                        if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
+                            reconciled += 1
+                        closed_now = True
+                        break
+                else:
+                    if px >= sl:
+                        ret_pct = -abs(((sl - entry) / entry) * 100.0)
+                        if self.storage.close_paper_trade(t["id"], "SL_HIT", sl, round(ret_pct, 2)):
+                            reconciled += 1
+                        closed_now = True
+                        break
+                    if px <= tgt:
+                        ret_pct = abs(((entry - tgt) / entry) * 100.0)
+                        if self.storage.close_paper_trade(t["id"], "TARGET_HIT", tgt, round(ret_pct, 2)):
+                            reconciled += 1
+                        closed_now = True
+                        break
+            if closed_now:
+                continue
+
+            # 2. Check stored OHLCV bars
+            store_sym = self._storage_symbol(t["symbol"], t["timeframe"])
+            df = self.storage.load_bars(store_sym, limit=60)
+            if df.empty:
+                continue
+            if t["timeframe"] == "1d":
+                open_date = str(t["opened_at"])[:10]
+                sub = df[df["ts"].astype(str) >= open_date]
+            else:
+                bar_utc = pd.to_datetime(df["ts"], utc=True, errors="coerce")
+                sub = df[bar_utc >= open_utc] if pd.notna(open_utc) else df.tail(1)
+            if sub.empty:
+                continue
 
             for _, bar in sub.iterrows():
                 hi = float(bar["high"])
@@ -972,12 +1054,184 @@ class EngineService:
         return {"decision": dec, "order": order_res}
 
     def ingest_ticks(self, feeds: dict[str, Any]) -> dict[str, Any]:
-        """Ingest decoded Upstox feeds into tick buffer and daily OHLCV storage."""
+        """Ingest decoded Upstox feeds into tick buffer, OHLCV storage, and throttled trade reconciliation."""
         bars_by_sym = self.tick_aggregator.ingest_feeds(feeds)
         upserted: dict[str, int] = {}
         for sym, df in bars_by_sym.items():
             upserted[sym] = self.storage.upsert_bars(sym, df, source="upstox_ws_v3")
+        now = time.monotonic()
+        if now - self._last_tick_reconcile_ts >= 5.0:
+            self._last_tick_reconcile_ts = now
+            self.reconcile_paper_trades()
         return {"symbols": list(bars_by_sym.keys()), "upserted": upserted}
+
+    def run_autopilot_cycle(self, req: AutopilotRunRequest) -> dict[str, Any]:
+        """Reconcile open trades, scan watchlist, and open non-duplicate directional paper trades."""
+        rec = self.reconcile_paper_trades()
+        open_pairs = {(t["symbol"], t["timeframe"]) for t in self.storage.list_paper_trades(status="OPEN", limit=200)}
+        scan = self.screen_universe(
+            ScreenRequest(symbols=req.symbols, horizon=req.horizon, timeframe=req.timeframe, top_n=20)
+        )
+        opened: list[dict[str, Any]] = []
+        for row in scan.get("results", []):
+            act = str(row.get("action", "HOLD"))
+            if act == "HOLD" or (row["symbol"], req.timeframe) in open_pairs:
+                continue
+            size_pct = float(row.get("position_size_pct") or 0.0)
+            if size_pct <= 0 and act in ("SELL", "REDUCE"):
+                size_pct = min(float(row.get("confidence_pct") or 0) * 0.25, self.settings.max_position_weight * 100.0)
+            if size_pct <= 0:
+                continue
+            alloc_inr = req.budget_inr * (size_pct / 100.0)
+            trade = self.storage.log_paper_trade(
+                symbol=row["symbol"],
+                timeframe=req.timeframe,
+                horizon=req.horizon,
+                action=act,
+                entry_price=row["entry_price"],
+                stop_loss=row["stop_loss"],
+                target_price=row["target_price"],
+                position_size_pct=size_pct,
+                confidence_pct=row["confidence_pct"],
+                z_score=row["z_score"],
+                notes=f"autopilot|alloc_inr={alloc_inr:.2f}",
+            )
+            opened.append(trade)
+            open_pairs.add((row["symbol"], req.timeframe))
+
+        journal = self.get_paper_journal()
+        return {
+            "timeframe": req.timeframe,
+            "horizon": req.horizon,
+            "budget_inr": req.budget_inr,
+            "reconciled_now": rec.get("reconciled_now", 0),
+            "opened_now": len(opened),
+            "opened_trades": opened,
+            "journal_summary": journal["summary"],
+        }
+
+    def build_autonomous_portfolio(self, req: AutopilotPortfolioRequest) -> dict[str, Any]:
+        """Autonomously allocate a set budget across optimized Stocks + F&O option legs."""
+        eq_syms = req.symbols or [s for s in self._default_watchlist() if not s.startswith("NSE_INDEX|")]
+        if len(eq_syms) < 2:
+            eq_syms = ["NSE_EQ|INE002A01018", "NSE_EQ|INE467B01029", "NSE_EQ|INE040A01034", "NSE_EQ|INE009A01021"]
+
+        eq_budget = round(req.budget_inr * req.equity_split, 2)
+        fno_budget = round(req.budget_inr - eq_budget, 2)
+        open_pairs = {(t["symbol"], t["timeframe"]) for t in self.storage.list_paper_trades(status="OPEN", limit=200)}
+
+        equity_legs: list[dict[str, Any]] = []
+        if eq_budget > 0:
+            opt = self.optimize(
+                OptimizeRequest(
+                    symbols=eq_syms,
+                    horizon=req.horizon,
+                    timeframe=req.timeframe,
+                    use_timesfm=True,
+                )
+            )
+            weights = opt.get("weights") or {}
+            for sym, w in weights.items():
+                w_val = float(w)
+                if w_val <= 0.01:
+                    continue
+                dec = self.make_decision(symbol=sym, horizon=req.horizon, timeframe=req.timeframe, include_fno=False)
+                entry = float(dec["entry_price"])
+                alloc = eq_budget * w_val
+                qty = int(alloc // entry) if entry > 0 else 0
+                if qty < 1:
+                    continue
+                actual_cost = round(qty * entry, 2)
+                leg = {
+                    "symbol": sym,
+                    "weight": round(w_val, 4),
+                    "quantity": qty,
+                    "entry_price": entry,
+                    "stop_loss": dec["stop_loss"],
+                    "target_price": dec["target_price"],
+                    "allocated_inr": actual_cost,
+                    "action": dec["action"],
+                }
+                equity_legs.append(leg)
+                if req.log_paper_trades and (sym, req.timeframe) not in open_pairs:
+                    self.storage.log_paper_trade(
+                        symbol=sym,
+                        timeframe=req.timeframe,
+                        horizon=req.horizon,
+                        action=dec["action"] if dec["action"] != "HOLD" else "BUY",
+                        entry_price=entry,
+                        stop_loss=dec["stop_loss"],
+                        target_price=dec["target_price"],
+                        position_size_pct=round((actual_cost / req.budget_inr) * 100.0, 2),
+                        confidence_pct=dec["confidence_pct"],
+                        z_score=dec["z_score"],
+                        notes=f"portfolio_eq|alloc_inr={actual_cost:.2f}",
+                    )
+                    open_pairs.add((sym, req.timeframe))
+
+        fno_legs: list[dict[str, Any]] = []
+        fno_note = ""
+        if fno_budget > 0:
+            try:
+                idx_dec = self.make_decision(
+                    symbol=req.fno_underlying, horizon=req.horizon, timeframe=req.timeframe, include_fno=True
+                )
+                chain = self.get_option_chain(req.fno_underlying, window_strikes=3)
+                atm_strike = float(chain["atm_strike"])
+                strikes = chain.get("strikes") or []
+                atm_row = next((r for r in strikes if float(r["strike"]) == atm_strike), strikes[0] if strikes else None)
+                if atm_row:
+                    bias = "CE" if float(idx_dec.get("z_score") or 0.0) >= 0 else "PE"
+                    opt_px = float(atm_row["ce_ltp"] if bias == "CE" else atm_row["pe_ltp"])
+                    if opt_px > 0:
+                        units = max(1, int(fno_budget // opt_px))
+                        opt_cost = round(units * opt_px, 2)
+                        opt_sym = f"{req.fno_underlying}:{int(atm_strike)}{bias}:{chain.get('expiry', '')}"
+                        fno_legs.append(
+                            {
+                                "instrument": opt_sym,
+                                "option_type": bias,
+                                "strike": atm_strike,
+                                "expiry": chain.get("expiry"),
+                                "premium": opt_px,
+                                "units": units,
+                                "allocated_inr": opt_cost,
+                                "delta": atm_row["ce_delta"] if bias == "CE" else atm_row["pe_delta"],
+                                "iv": atm_row["ce_iv"] if bias == "CE" else atm_row["pe_iv"],
+                                "pcr_oi": chain.get("pcr_oi"),
+                                "max_pain": chain.get("max_pain"),
+                            }
+                        )
+                        if req.log_paper_trades and (opt_sym, req.timeframe) not in open_pairs:
+                            self.storage.log_paper_trade(
+                                symbol=opt_sym,
+                                timeframe=req.timeframe,
+                                horizon=req.horizon,
+                                action=f"BUY {bias}",
+                                entry_price=opt_px,
+                                stop_loss=round(opt_px * 0.65, 2),
+                                target_price=round(opt_px * 1.60, 2),
+                                position_size_pct=round((opt_cost / req.budget_inr) * 100.0, 2),
+                                confidence_pct=idx_dec["confidence_pct"],
+                                z_score=idx_dec["z_score"],
+                                notes=f"portfolio_fno|alloc_inr={opt_cost:.2f}",
+                            )
+                    else:
+                        fno_note = "ATM option premium is 0 outside market hours."
+            except Exception as exc:
+                fno_note = f"F&O sleeve skipped: {exc}"
+
+        return {
+            "budget_inr": req.budget_inr,
+            "equity_budget_inr": eq_budget,
+            "fno_budget_inr": fno_budget,
+            "equity_allocated_inr": round(sum(l["allocated_inr"] for l in equity_legs), 2),
+            "fno_allocated_inr": round(sum(l["allocated_inr"] for l in fno_legs), 2),
+            "equity_legs": equity_legs,
+            "fno_legs": fno_legs,
+            "fno_note": fno_note,
+            "journal_summary": self.get_paper_journal()["summary"],
+        }
 
     def get_live_ticks(self, symbol: str | None = None, limit: int = 100) -> dict[str, Any]:
         """Return buffered WebSocket ticks, falling back to live Upstox quote snapshot if empty."""

@@ -186,6 +186,27 @@ class ExecuteDecisionRequest(BaseModel):
     confirm_live: bool = False
 
 
+class AutopilotRunRequest(BaseModel):
+    """Autonomous paper-trading scan & reconciliation cycle request."""
+
+    budget_inr: float = Field(default=100000.0, gt=0, le=50000000)
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframe: str = Field(default="1h", pattern="^(5m|15m|1h|1d|1w)$")
+    symbols: list[str] | None = None
+
+
+class AutopilotPortfolioRequest(BaseModel):
+    """Autonomous budgeted Stock + F&O portfolio builder request."""
+
+    budget_inr: float = Field(default=100000.0, gt=0, le=50000000)
+    equity_split: float = Field(default=0.75, ge=0.0, le=1.0)
+    horizon: int = Field(default=5, ge=1, le=64)
+    timeframe: str = Field(default="1d", pattern="^(5m|15m|1h|1d|1w)$")
+    symbols: list[str] | None = None
+    fno_underlying: str = Field(default="NSE_INDEX|Nifty 50", min_length=1)
+    log_paper_trades: bool = True
+
+
 class PredictResponse(BaseModel):
     """Unified prediction response preserving mean and variance fields."""
 
