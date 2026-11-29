@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
-from contextlib import asynccontextmanager
-from functools import lru_cache
-from pathlib import Path
-from typing import AsyncIterator, Union
 
-import numpy as np
-import requests
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+# Cap BLAS/OpenMP threads before numpy/torch load: 3 compute threads leave 1 OCPU for the event loop
+os.environ.setdefault("OMP_NUM_THREADS", "3")
+os.environ.setdefault("MKL_NUM_THREADS", "3")
 
-from app.data.crypto_feed import stream_coinbase_ticks
-from app.data.instruments import InstrumentCatalog
-from app.data.upstox_feed import parse_upstox_tick_payload
-from app.models.options import black_scholes_greeks
-from app.schemas import (
+import asyncio  # noqa: E402
+import json  # noqa: E402
+import logging  # noqa: E402
+from contextlib import asynccontextmanager  # noqa: E402
+from functools import lru_cache  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import AsyncIterator, Union  # noqa: E402
+
+import numpy as np  # noqa: E402
+import requests  # noqa: E402
+from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
+from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+from app.data.crypto_feed import stream_coinbase_ticks  # noqa: E402
+from app.data.instruments import InstrumentCatalog  # noqa: E402
+from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
+from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
+from app.models.options import black_scholes_greeks  # noqa: E402
+from app.schemas import (  # noqa: E402
     AlgoOrderRequest,
     AutopilotPortfolioRequest,
     AutopilotRunRequest,
@@ -28,6 +36,7 @@ from app.schemas import (
     DecisionRequest,
     ExecuteDecisionRequest,
     FeedBatchRequest,
+    KillSwitchRequest,
     LLMScoreRequest,
     LegacyPredictRequest,
     OptimizeRequest,
@@ -40,11 +49,13 @@ from app.schemas import (
     SyncRequest,
     TrainRequest,
 )
-from app.service import EngineService
+from app.security import check_api_key, check_execution_key  # noqa: E402
+from app.service import EngineService  # noqa: E402
 
-# Enforce OCI 4-OCPU thread caps before heavy numeric imports
-os.environ.setdefault("OMP_NUM_THREADS", "4")
-os.environ.setdefault("MKL_NUM_THREADS", "4")
+logger = logging.getLogger(__name__)
+
+LIVE_FLUSH_INTERVAL_SEC = 5.0
+SSE_POLL_INTERVAL_SEC = 1.0
 
 
 @lru_cache(maxsize=1)
@@ -60,58 +71,93 @@ def get_catalog() -> InstrumentCatalog:
     return InstrumentCatalog(cache_path=svc.settings.db_path.parent / "instruments_cache.json")
 
 
+def require_api_key(request: Request) -> None:
+    """Dependency: enforce ENGINE_API_KEY on protected routes whenever it is configured."""
+    check_api_key(request.headers, get_service().settings.api_key)
+
+
+def require_execution_key(request: Request) -> None:
+    """Dependency: order/LLM routes require ENGINE_API_KEY and are disabled (503) when it is unset."""
+    check_execution_key(request.headers, get_service().settings.api_key)
+
+
+AUTH = [Depends(require_api_key)]
+EXEC_AUTH = [Depends(require_execution_key)]
+
+
+async def _persist_live_state_loop(svc: EngineService, stop_event: asyncio.Event) -> None:
+    """Flush in-memory tick snapshots to SQLite and reconcile paper trades off the event loop."""
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=LIVE_FLUSH_INTERVAL_SEC)
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await asyncio.to_thread(svc.flush_live_state)
+        except Exception:
+            logger.exception("Live state flush failed; will retry next interval")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage Upstox V3 and 24/7 Coinbase Crypto WebSocket background ingestion tasks."""
+    """Run Upstox V3 + Coinbase WebSocket ingestion and the throttled persistence loop."""
     svc = get_service()
     stop_event = asyncio.Event()
-    ws_task: asyncio.Task[None] | None = None
-    crypto_task: asyncio.Task[None] | None = None
+    tasks: list[asyncio.Task[None]] = []
 
     if svc.settings.enable_upstox_ws and svc.settings.upstox_access_token and svc.settings.upstox_ws_instruments:
         async def _on_tick(msg: bytes | str) -> None:
-            feeds = parse_upstox_tick_payload(msg)
-            svc.ingest_ticks(feeds)
+            svc.tick_aggregator.ingest_feeds(parse_upstox_tick_payload(msg))
 
-        ws_task = asyncio.create_task(
-            svc.feed_router.upstox.stream_live_ticks(
-                instrument_keys=list(svc.settings.upstox_ws_instruments),
-                on_message=_on_tick,
-                stop_event=stop_event,
+        tasks.append(
+            asyncio.create_task(
+                svc.feed_router.upstox.stream_live_ticks(
+                    instrument_keys=list(svc.settings.upstox_ws_instruments),
+                    on_message=_on_tick,
+                    stop_event=stop_event,
+                )
             )
         )
 
     if svc.settings.enable_crypto_ws and svc.settings.crypto_ws_symbols:
         async def _on_crypto_feeds(feeds: dict[str, object]) -> None:
-            svc.ingest_ticks(feeds)
+            svc.tick_aggregator.ingest_feeds(feeds)
 
-        crypto_task = asyncio.create_task(
-            stream_coinbase_ticks(
-                product_ids=list(svc.settings.crypto_ws_symbols),
-                on_feeds=_on_crypto_feeds,
-                stop_event=stop_event,
+        tasks.append(
+            asyncio.create_task(
+                stream_coinbase_ticks(
+                    product_ids=list(svc.settings.crypto_ws_symbols),
+                    on_feeds=_on_crypto_feeds,
+                    stop_event=stop_event,
+                )
             )
         )
+
+    if tasks:
+        tasks.append(asyncio.create_task(_persist_live_state_loop(svc, stop_event)))
 
     try:
         yield
     finally:
         stop_event.set()
-        for task in (ws_task, crypto_task):
-            if task is not None:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+        for task in tasks:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await svc.llm_sidecar.aclose()
 
 
-app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.2.0", lifespan=lifespan)
 app.mount(
     "/static",
     StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),
     name="static",
 )
+
+
+# --- Public read-only surface ------------------------------------------------------------------
 
 
 @app.get("/")
@@ -132,6 +178,28 @@ def instruments(q: str = "", exchange: str = "ALL", limit: int = 30) -> dict[str
     """Search Upstox NSE/BSE equity and index instruments."""
     safe_limit = max(1, min(limit, 100))
     return get_catalog().search(query=q, exchange=exchange, limit=safe_limit)
+
+
+@app.get("/health")
+def health() -> dict[str, object]:
+    """Detailed runtime capability status."""
+    svc = get_service()
+    tok = svc.feed_router.upstox.inspect_token_status()
+    return {
+        "status": "ok",
+        "timesfm_enabled": svc.settings.enable_timesfm,
+        "upstox_configured": svc.settings.upstox_access_token is not None,
+        "upstox_ws_enabled": svc.settings.enable_upstox_ws,
+        "crypto_ws_enabled": svc.settings.enable_crypto_ws,
+        "groq_sidecar_enabled": svc.settings.enable_groq_sidecar and (svc.settings.groq_api_key is not None),
+        "auth_required": svc.settings.api_key is not None,
+        "trading_halted": svc.runtime_trading_halted,
+        "upstox_token_status": tok,
+        "cpu_threads": svc.settings.cpu_threads,
+    }
+
+
+# --- Read-only market analytics (GET, no state change) --------------------------------------
 
 
 @app.get("/adaptive-status")
@@ -185,24 +253,46 @@ def token_status() -> dict[str, object]:
     return get_service().feed_router.upstox.inspect_token_status()
 
 
-@app.get("/health")
-def health() -> dict[str, object]:
-    """Detailed runtime capability status."""
-    svc = get_service()
-    tok = svc.feed_router.upstox.inspect_token_status()
-    return {
-        "status": "ok",
-        "timesfm_enabled": svc.settings.enable_timesfm,
-        "upstox_configured": svc.settings.upstox_access_token is not None,
-        "upstox_ws_enabled": svc.settings.enable_upstox_ws,
-        "crypto_ws_enabled": svc.settings.enable_crypto_ws,
-        "groq_sidecar_enabled": svc.settings.enable_groq_sidecar and (svc.settings.groq_api_key is not None),
-        "upstox_token_status": tok,
-        "cpu_threads": svc.settings.cpu_threads,
-    }
+@app.get("/journal/trades")
+def list_journal_trades(status: str | None = None, limit: int = 100) -> dict[str, object]:
+    """List paper trades and realized hit-rate summary."""
+    return get_service().get_paper_journal(status=status, limit=max(1, min(limit, 500)))
 
 
-@app.post("/feed")
+@app.get("/ticks")
+def get_ticks(symbol: str | None = None, limit: int = 100) -> dict[str, object]:
+    """Return live WebSocket/quote tick-level data for a symbol or all active symbols."""
+    return get_service().get_live_ticks(symbol=symbol, limit=max(1, min(limit, 500)))
+
+
+@app.get("/ticks/stream")
+async def stream_ticks(request: Request, symbol: str | None = None) -> StreamingResponse:
+    """Continuous Server-Sent Events (SSE) stream of live exchange ticks until the client disconnects."""
+
+    async def _gen() -> AsyncIterator[str]:
+        svc = get_service()
+        last_sent = ""
+        while not await request.is_disconnected():
+            payload = await asyncio.to_thread(svc.get_live_ticks, symbol, 5)
+            encoded = json.dumps(payload)
+            if encoded != last_sent:
+                last_sent = encoded
+                yield f"data: {encoded}\n\n"
+            else:
+                yield ": heartbeat\n\n"
+            await asyncio.sleep(SSE_POLL_INTERVAL_SEC)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- Authenticated state-changing & compute routes ------------------------------------------
+
+
+@app.post("/feed", dependencies=AUTH)
 def feed(req: FeedBatchRequest) -> dict[str, object]:
     """Ingest OHLCV bars or pull from Upstox V3 / yfinance into the buffer."""
     try:
@@ -211,7 +301,7 @@ def feed(req: FeedBatchRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/train")
+@app.post("/train", dependencies=AUTH)
 def train(req: TrainRequest) -> dict[str, object]:
     """Train or drift-check retrain model for a symbol."""
     try:
@@ -222,7 +312,7 @@ def train(req: TrainRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/rollback")
+@app.post("/rollback", dependencies=AUTH)
 def rollback(req: RollbackRequest) -> dict[str, object]:
     """Roll back active model to the previous version."""
     try:
@@ -231,7 +321,7 @@ def rollback(req: RollbackRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/predict", response_model=PredictResponse)
+@app.post("/predict", response_model=PredictResponse, dependencies=AUTH)
 def predict(data: Union[LegacyPredictRequest, StockPredictRequest]) -> PredictResponse:
     """Predict mean + variance for legacy {x1, x2, x3} or stock symbol payloads."""
     if isinstance(data, LegacyPredictRequest):
@@ -246,7 +336,7 @@ def predict(data: Union[LegacyPredictRequest, StockPredictRequest]) -> PredictRe
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/decision")
+@app.post("/decision", dependencies=AUTH)
 def decision(req: DecisionRequest) -> dict[str, object]:
     """Return actionable BUY/HOLD/SELL decision, Half-Kelly size, and risk brackets."""
     try:
@@ -263,7 +353,7 @@ def decision(req: DecisionRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/sync")
+@app.post("/sync", dependencies=AUTH)
 def sync_watchlist(req: SyncRequest) -> dict[str, object]:
     """Sync watchlist market bars, reconcile Adaptive Alpha, and run drift-checked retraining."""
     try:
@@ -277,7 +367,7 @@ def sync_watchlist(req: SyncRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/screen")
+@app.post("/screen", dependencies=AUTH)
 def screen_universe(req: ScreenRequest) -> dict[str, object]:
     """Screen and rank watchlist or custom symbols by quantitative SNR and risk/reward."""
     try:
@@ -286,7 +376,7 @@ def screen_universe(req: ScreenRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/decision/confluence")
+@app.post("/decision/confluence", dependencies=AUTH)
 def decision_confluence(req: ConfluenceRequest) -> dict[str, object]:
     """Return multi-timeframe (15m + 1h + 1d) weighted consensus decision."""
     try:
@@ -295,113 +385,40 @@ def decision_confluence(req: ConfluenceRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/journal/trade")
+@app.post("/journal/trade", dependencies=AUTH)
 def log_journal_trade(req: PaperTradeRequest) -> dict[str, object]:
     """Log a triggered decision into the Paper Trade Journal."""
-    return get_service().record_paper_trade(req)
+    try:
+        return get_service().record_paper_trade(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/journal/trades")
-def list_journal_trades(status: str | None = None, limit: int = 100) -> dict[str, object]:
-    """List paper trades and realized hit-rate summary."""
-    return get_service().get_paper_journal(status=status, limit=max(1, min(limit, 500)))
-
-
-@app.post("/journal/reconcile")
+@app.post("/journal/reconcile", dependencies=AUTH)
 def reconcile_journal(req: ReconcileJournalRequest) -> dict[str, object]:
     """Reconcile open paper trades against latest market bars for Target/SL hits."""
     return get_service().reconcile_paper_trades(symbol=req.symbol)
 
 
-@app.get("/algo/account")
-def algo_account() -> dict[str, object]:
-    """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
-    return get_service().get_algo_account()
-
-
-@app.post("/algo/order")
-def algo_place_order(req: AlgoOrderRequest) -> dict[str, object]:
-    """Dry-run or execute an Upstox V3 order (requires ALGO_LIVE_TRADING=true and confirm_live=true for live)."""
-    try:
-        return get_service().place_algo_order(req)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="Upstream Upstox order API error") from exc
-
-
-@app.delete("/algo/order/{order_id}")
-def algo_cancel_order(order_id: str, confirm_live: bool = False) -> dict[str, object]:
-    """Cancel an open Upstox V3 order."""
-    clean_id = order_id.strip()
-    if not clean_id:
-        raise HTTPException(status_code=400, detail="order_id must not be empty")
-    try:
-        return get_service().cancel_algo_order(order_id=clean_id, confirm_live=confirm_live)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="Upstream Upstox cancel API error") from exc
-
-
-@app.post("/algo/execute-decision")
-def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
-    """Auto-size and dry-run/place an Upstox V3 order from the Decision Engine."""
-    try:
-        return get_service().execute_decision_order(req)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="Upstream Upstox order API error") from exc
-
-
-@app.get("/ticks")
-def get_ticks(symbol: str | None = None, limit: int = 100) -> dict[str, object]:
-    """Return live WebSocket/quote tick-level data for a symbol or all active symbols."""
-    return get_service().get_live_ticks(symbol=symbol, limit=max(1, min(limit, 500)))
-
-
-@app.get("/ticks/stream")
-async def stream_ticks(symbol: str | None = None) -> StreamingResponse:
-    """Continuous Server-Sent Events (SSE) stream of live exchange ticks."""
-    import json as _json
-
-    async def _gen() -> AsyncIterator[str]:
-        svc = get_service()
-        last_sent = ""
-        for _ in range(3600):
-            payload = svc.get_live_ticks(symbol=symbol, limit=5)
-            encoded = _json.dumps(payload)
-            if encoded != last_sent:
-                last_sent = encoded
-                yield f"data: {encoded}\n\n"
-            else:
-                yield ": heartbeat\n\n"
-            await asyncio.sleep(1.0)
-
-    return StreamingResponse(
-        _gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.post("/ticks/ingest")
+@app.post("/ticks/ingest", dependencies=AUTH)
 def ingest_ticks(payload: dict[str, object]) -> dict[str, object]:
-    """Ingest decoded Upstox feed ticks into the live tick buffer and OHLCV storage."""
+    """Ingest decoded Upstox feed ticks into the live tick buffer and intraday snapshot store."""
     feeds = payload.get("feeds", payload)
     if not isinstance(feeds, dict):
         raise HTTPException(status_code=400, detail="Expected JSON object of {symbol: feed_entry}")
     return get_service().ingest_ticks(feeds)
 
 
-@app.post("/autopilot/run")
+@app.post("/autopilot/run", dependencies=AUTH)
 def autopilot_run(req: AutopilotRunRequest) -> dict[str, object]:
     """Run one autonomous paper-trading scan, entry, and tick reconciliation cycle."""
-    return get_service().run_autopilot_cycle(req)
+    try:
+        return get_service().run_autopilot_cycle(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/autopilot/build-portfolio")
+@app.post("/autopilot/build-portfolio", dependencies=AUTH)
 def autopilot_build_portfolio(req: AutopilotPortfolioRequest) -> dict[str, object]:
     """Autonomously allocate a set budget across optimized Stocks + F&O option legs."""
     try:
@@ -410,19 +427,13 @@ def autopilot_build_portfolio(req: AutopilotPortfolioRequest) -> dict[str, objec
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/llm/score")
-async def llm_score(req: LLMScoreRequest) -> dict[str, object]:
-    """Score news/filing/macro text via async GroqCloud sidecar and persist with TTL."""
-    return await get_service().score_llm_text(req)
-
-
-@app.get("/llm/signals")
+@app.get("/llm/signals", dependencies=AUTH)
 def llm_signals(symbol: str | None = None, limit: int = 50) -> dict[str, object]:
     """List recent Groq LLM sidecar signals and active TTL-decayed signal for a symbol."""
     return get_service().get_llm_signals(symbol=symbol, limit=max(1, min(limit, 200)))
 
 
-@app.post("/optimize")
+@app.post("/optimize", dependencies=AUTH)
 def optimize(req: OptimizeRequest) -> dict[str, object]:
     """Optimize portfolio weights using Ledoit-Wolf covariance and mean-variance utility."""
     try:
@@ -431,7 +442,7 @@ def optimize(req: OptimizeRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/backtest")
+@app.post("/backtest", dependencies=AUTH)
 def backtest(req: BacktestRequest) -> dict[str, object]:
     """Run causal walk-forward quantitative backtest."""
     try:
@@ -445,3 +456,65 @@ def backtest(req: BacktestRequest) -> dict[str, object]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# --- Broker account, execution & kill switch -------------------------------------------------
+
+
+def _order_http_error(exc: Exception) -> HTTPException:
+    """Map order-path domain errors to HTTP status codes."""
+    if isinstance(exc, DuplicateOrderError):
+        return HTTPException(status_code=409, detail={"message": str(exc), "existing": exc.existing})
+    if isinstance(exc, TradingHaltedError):
+        return HTTPException(status_code=423, detail=str(exc))
+    if isinstance(exc, requests.RequestException):
+        return HTTPException(status_code=502, detail="Upstream Upstox order API error")
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/algo/account", dependencies=AUTH)
+def algo_account() -> dict[str, object]:
+    """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
+    return get_service().get_algo_account()
+
+
+@app.post("/algo/kill-switch", dependencies=AUTH)
+def algo_kill_switch(req: KillSwitchRequest) -> dict[str, object]:
+    """Halt (or resume) all new live orders immediately; optionally cancel open broker orders."""
+    return get_service().set_trading_halted(halted=req.halted, cancel_open=req.cancel_open)
+
+
+@app.post("/algo/order", dependencies=EXEC_AUTH)
+def algo_place_order(req: AlgoOrderRequest) -> dict[str, object]:
+    """Dry-run or execute an Upstox V3 order (requires ALGO_LIVE_TRADING=true and confirm_live=true for live)."""
+    try:
+        return get_service().place_algo_order(req)
+    except (ValueError, TradingHaltedError, requests.RequestException) as exc:
+        raise _order_http_error(exc) from exc
+
+
+@app.delete("/algo/order/{order_id}", dependencies=EXEC_AUTH)
+def algo_cancel_order(order_id: str, confirm_live: bool = False) -> dict[str, object]:
+    """Cancel an open Upstox V3 order."""
+    clean_id = order_id.strip()
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="order_id must not be empty")
+    try:
+        return get_service().cancel_algo_order(order_id=clean_id, confirm_live=confirm_live)
+    except (ValueError, requests.RequestException) as exc:
+        raise _order_http_error(exc) from exc
+
+
+@app.post("/algo/execute-decision", dependencies=EXEC_AUTH)
+def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
+    """Auto-size and dry-run/place an Upstox V3 order from the Decision Engine."""
+    try:
+        return get_service().execute_decision_order(req)
+    except (ValueError, TradingHaltedError, requests.RequestException) as exc:
+        raise _order_http_error(exc) from exc
+
+
+@app.post("/llm/score", dependencies=EXEC_AUTH)
+async def llm_score(req: LLMScoreRequest) -> dict[str, object]:
+    """Score news/filing/macro text via async GroqCloud sidecar and persist successful scores with TTL."""
+    return await get_service().score_llm_text(req)

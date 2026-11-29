@@ -21,6 +21,7 @@ def optimize_portfolio(
     turnover_penalty: float = 0.0,
     horizon: int = 1,
     forward_variances: np.ndarray | None = None,
+    periods_per_year: float = 252.0,
 ) -> dict[str, Any]:
     """Solve constrained mean-variance optimization using Ledoit-Wolf shrinkage covariance.
 
@@ -72,7 +73,11 @@ def optimize_portfolio(
         return -(port_ret - 0.5 * risk_aversion * port_var - to_cost)
 
     res = minimize(objective, w0, method="SLSQP", bounds=bounds, constraints=constraints)
-    w_opt = np.clip(res.x if res.success else w0, 0.0, effective_max)
+    if res.success:
+        w_opt = np.clip(res.x, 0.0, effective_max)
+    else:
+        # Never silently fall back to equal weights: keep only positive-expected-return assets
+        w_opt = np.clip(np.where(mu > 0.0, w0, 0.0), 0.0, effective_max)
     total_w = float(np.sum(w_opt))
     if total_w > 1.0:
         w_opt = w_opt / total_w
@@ -80,7 +85,7 @@ def optimize_portfolio(
     port_ret = float(mu @ w_opt)
     port_var = float(max(w_opt @ cov @ w_opt, 1e-12))
     port_std = float(np.sqrt(port_var))
-    ann_factor = float(np.sqrt(252.0 / max(horizon, 1)))
+    ann_factor = float(np.sqrt(periods_per_year / max(horizon, 1)))
     sharpe = float((port_ret / port_std) * ann_factor) if port_std > 1e-12 else 0.0
 
     alpha = 0.05
@@ -101,4 +106,5 @@ def optimize_portfolio(
         "shrinkage_alpha": float(lw.shrinkage_),
         "covariance_mode": cov_mode,
         "converged": bool(res.success),
+        "solver_message": str(res.message),
     }

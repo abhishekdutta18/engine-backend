@@ -12,6 +12,8 @@ from typing import Any, Iterator
 
 import pandas as pd
 
+from app.errors import DuplicateOrderError
+
 
 class StorageManager:
     """Thread-safe SQLite storage backend for the quantitative engine."""
@@ -150,8 +152,49 @@ class StorageManager:
                 );
                 CREATE INDEX IF NOT EXISTS idx_llm_signals_sym_time
                     ON llm_signals(symbol, ingested_at DESC);
+
+                CREATE TABLE IF NOT EXISTS algo_order_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    instrument_token TEXT NOT NULL,
+                    transaction_type TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    planned_stop_loss REAL,
+                    planned_target REAL,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    broker_response_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS runtime_flags (
+                    name TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS live_snapshots (
+                    symbol TEXT NOT NULL,
+                    session_date TEXT NOT NULL,
+                    open REAL NOT NULL,
+                    high REAL NOT NULL,
+                    low REAL NOT NULL,
+                    close REAL NOT NULL,
+                    volume REAL NOT NULL DEFAULT 0.0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (symbol, session_date)
+                );
                 """
             )
+            self._migrate_paper_trades_currency(conn)
+
+    @staticmethod
+    def _migrate_paper_trades_currency(conn: sqlite3.Connection) -> None:
+        """Add the `currency` column to pre-existing paper_trades tables (idempotent)."""
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(paper_trades)").fetchall()}
+        if "currency" not in cols:
+            conn.execute("ALTER TABLE paper_trades ADD COLUMN currency TEXT NOT NULL DEFAULT 'INR'")
 
     def upsert_bars(self, symbol: str, df: pd.DataFrame, source: str = "unknown") -> int:
         """Insert or update OHLCV bars and record new entries in the feed buffer."""
@@ -426,6 +469,7 @@ class StorageManager:
         confidence_pct: int,
         z_score: float,
         notes: str = "",
+        currency: str = "INR",
     ) -> dict[str, Any]:
         """Insert a paper trade entry into the journal and return the created record."""
         now = datetime.now(timezone.utc).isoformat()
@@ -434,9 +478,9 @@ class StorageManager:
                 """
                 INSERT INTO paper_trades(
                     symbol, timeframe, horizon, action, entry_price, stop_loss, target_price,
-                    position_size_pct, confidence_pct, z_score, status, opened_at, notes
+                    position_size_pct, confidence_pct, z_score, status, opened_at, notes, currency
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)
                 """,
                 (
                     symbol,
@@ -451,6 +495,7 @@ class StorageManager:
                     float(z_score),
                     now,
                     notes,
+                    currency,
                 ),
             )
             row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -527,22 +572,156 @@ class StorageManager:
         return dict(row)
 
     def load_active_llm_signal(self, symbol: str, as_of_utc: str | None = None) -> dict[str, Any] | None:
-        """Load the latest non-expired LLM signal strictly adhering to ingested_at <= as_of_utc."""
+        """Load the latest active directional signal, with any active veto layered on top.
+
+        Point-in-time: only rows with ingested_at <= as_of_utc < ttl_expiry are considered. The veto is
+        looked up independently, so a newer benign headline can never cancel an unexpired veto_flag=1 row.
+        """
         now_iso = as_of_utc or datetime.now(timezone.utc).isoformat()
+        active_clause = "symbol = ? AND ingested_at <= ? AND ttl_expiry > ?"
+        params = (symbol, now_iso, now_iso)
         with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM llm_signals
-                WHERE symbol = ? AND ingested_at <= ? AND ttl_expiry > ?
-                ORDER BY ingested_at DESC, id DESC
-                LIMIT 1
-                """,
-                (symbol, now_iso, now_iso),
+            latest = conn.execute(
+                f"SELECT * FROM llm_signals WHERE {active_clause} ORDER BY ingested_at DESC, id DESC LIMIT 1",
+                params,
             ).fetchone()
-        return dict(row) if row else None
+            veto = conn.execute(
+                f"SELECT * FROM llm_signals WHERE {active_clause} AND veto_flag = 1 "
+                "ORDER BY ttl_expiry DESC, id DESC LIMIT 1",
+                params,
+            ).fetchone()
+        if latest is None:
+            return None
+        record = dict(latest)
+        if veto is None or int(record.get("veto_flag", 0)) == 1:
+            return record
+        veto_row = dict(veto)
+        return {
+            **record,
+            "veto_flag": 1,
+            "veto_signal_id": veto_row["id"],
+            "veto_rationale": veto_row["rationale"],
+            "veto_ingested_at": veto_row["ingested_at"],
+            "veto_ttl_expiry": veto_row["ttl_expiry"],
+        }
 
     def list_llm_signals(self, limit: int = 50) -> list[dict[str, Any]]:
         """List recent Groq LLM sidecar signals newest-first."""
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM llm_signals ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
+
+    def reserve_algo_order(
+        self,
+        idempotency_key: str,
+        payload: dict[str, Any],
+        planned_stop_loss: float | None = None,
+        planned_target: float | None = None,
+    ) -> dict[str, Any]:
+        """Atomically claim an idempotency key before a live order is sent; raise on reuse."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO algo_order_audit(
+                        idempotency_key, instrument_token, transaction_type, quantity, payload_json,
+                        planned_stop_loss, planned_target, status, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+                    """,
+                    (
+                        idempotency_key,
+                        str(payload["instrument_token"]),
+                        str(payload["transaction_type"]),
+                        int(payload["quantity"]),
+                        json.dumps(payload),
+                        planned_stop_loss,
+                        planned_target,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                existing = conn.execute(
+                    "SELECT * FROM algo_order_audit WHERE idempotency_key = ?", (idempotency_key,)
+                ).fetchone()
+                raise DuplicateOrderError(idempotency_key, self._audit_row(existing)) from None
+            row = conn.execute("SELECT * FROM algo_order_audit WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return self._audit_row(row)
+
+    def finalize_algo_order(self, audit_id: int, status: str, broker_response: dict[str, Any] | None) -> None:
+        """Record the broker outcome (SUBMITTED / FAILED) for a reserved order."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE algo_order_audit SET status = ?, broker_response_json = ?, updated_at = ? WHERE id = ?",
+                (status, json.dumps(broker_response) if broker_response is not None else None, now, int(audit_id)),
+            )
+
+    @staticmethod
+    def _audit_row(row: sqlite3.Row | None) -> dict[str, Any]:
+        if row is None:
+            return {}
+        out = dict(row)
+        out["payload"] = json.loads(out.pop("payload_json"))
+        raw_resp = out.pop("broker_response_json", None)
+        out["broker_response"] = json.loads(raw_resp) if raw_resp else None
+        return out
+
+    def upsert_live_snapshots(self, snapshots: dict[str, dict[str, Any]]) -> int:
+        """Persist partial intraday session bars separately from completed historical candles."""
+        if not snapshots:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [
+            (
+                sym,
+                str(bar["session_date"]),
+                float(bar["open"]),
+                float(bar["high"]),
+                float(bar["low"]),
+                float(bar["close"]),
+                float(bar.get("volume") or 0.0),
+                now,
+            )
+            for sym, bar in snapshots.items()
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO live_snapshots(symbol, session_date, open, high, low, close, volume, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, session_date) DO UPDATE SET
+                    open=excluded.open, high=excluded.high, low=excluded.low,
+                    close=excluded.close, volume=excluded.volume, updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def load_live_snapshot(self, symbol: str) -> dict[str, Any] | None:
+        """Return the most recent persisted intraday snapshot for a symbol."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_snapshots WHERE symbol = ? ORDER BY session_date DESC LIMIT 1", (symbol,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_runtime_flag(self, name: str, default: str = "") -> str:
+        """Read a cross-process runtime flag (e.g. the trading kill switch)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM runtime_flags WHERE name = ?", (name,)).fetchone()
+        return str(row["value"]) if row else default
+
+    def set_runtime_flag(self, name: str, value: str) -> None:
+        """Upsert a cross-process runtime flag; visible to every process sharing this DB immediately."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO runtime_flags(name, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (name, value, now),
+            )

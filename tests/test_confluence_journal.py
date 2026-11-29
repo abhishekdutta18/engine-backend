@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from app.models.decision import combine_timeframe_decisions
@@ -68,6 +68,23 @@ def test_confluence_and_journal_endpoints(tmp_path: Path) -> None:
         },
     )
     assert t1.status_code == 200
+
+    # Same-day bar holds pre-entry prices, so it must not close the trade (no look-ahead)
+    early = client.post("/journal/reconcile", json={"symbol": "CONF"}).json()
+    assert early["reconciled_now"] == 0
+
+    # The next session trades through the target -> TARGET_HIT
+    next_day = (date.fromisoformat(today_iso[:10]) + timedelta(days=1)).isoformat()
+    next_bar = {
+        "symbol": "CONF",
+        "ts": next_day,
+        "open": last_close,
+        "high": round(last_high * 1.05, 2),
+        "low": last_close,
+        "close": last_close,
+        "volume": 1000.0,
+    }
+    assert client.post("/feed", json={"bars": [next_bar], "timeframe": "1d"}).status_code == 200
 
     rec = client.post("/journal/reconcile", json={"symbol": "CONF"})
     assert rec.status_code == 200

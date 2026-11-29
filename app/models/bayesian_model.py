@@ -14,13 +14,22 @@ from sklearn.preprocessing import RobustScaler
 from app.data.features import FEATURE_COLUMNS, mad_winsorize
 
 
+MIN_VARIANCE = 1e-10
+
+
 @dataclass
 class BayesianPrediction:
-    """Mean, epistemic variance, and additive feature attributions."""
+    """Mean, variances, and additive feature attributions.
+
+    `variance` is the full predictive variance (parameter uncertainty + observation noise 1/alpha_).
+    `epistemic_variance` is the parameter-uncertainty part only; combine it with an external aleatoric
+    estimate (GARCH/EWMA) instead of `variance` to avoid counting observation noise twice.
+    """
 
     mean: float
     variance: float
     attributions: dict[str, float]
+    epistemic_variance: float | None = None
 
 
 class BayesianReturnModel:
@@ -100,7 +109,9 @@ class BayesianReturnModel:
         x_model = pca.transform(x_scaled) if pca is not None else x_scaled
         mean_arr, std_arr = self.model.predict(x_model, return_std=True)
         mean = float(mean_arr[0])
-        variance = float(max(std_arr[0] ** 2, 1e-10))
+        predictive_var = float(std_arr[0] ** 2)
+        variance = max(predictive_var, MIN_VARIANCE)
+        epistemic = max(predictive_var - 1.0 / float(self.model.alpha_), MIN_VARIANCE)
 
         # Project weights back to centered scaled feature space so intercept + sum(attributions) == mean
         if pca is not None:
@@ -109,4 +120,6 @@ class BayesianReturnModel:
         else:
             contribs = self.model.coef_ * x_scaled[0]
         attributions = {name: float(val) for name, val in zip(self.feature_names, contribs)}
-        return BayesianPrediction(mean=mean, variance=variance, attributions=attributions)
+        return BayesianPrediction(
+            mean=mean, variance=variance, attributions=attributions, epistemic_variance=epistemic
+        )

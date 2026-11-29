@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from app.data.timeframes import bars_per_year
+
 FEATURE_COLUMNS = [
     "ret_1d",
     "ret_2d",
@@ -94,7 +96,9 @@ def _rolling_z(series: pd.Series, window: int = 20) -> pd.Series:
     return ((series - mean) / std).fillna(0.0)
 
 
-def build_stationary_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
+def build_stationary_features(
+    df: pd.DataFrame, horizon: int = 1, timeframe: str = "1d", is_crypto: bool = False
+) -> pd.DataFrame:
     """Build 27 strictly causal stationary features and forward log-return targets.
 
     Rows at the tail where future `horizon` bars are not yet observed have
@@ -104,6 +108,7 @@ def build_stationary_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFram
         return pd.DataFrame(columns=["ts", "close"] + FEATURE_COLUMNS + ["target_return"])
 
     out = pd.DataFrame(index=df.index)
+    ann_bars = bars_per_year(timeframe, is_crypto)
     out["ts"] = df["ts"].astype(str)
     open_p = df["open"].astype(float)
     high = df["high"].astype(float)
@@ -135,16 +140,16 @@ def build_stationary_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFram
     atr_14 = tr.ewm(alpha=1.0 / 14.0, adjust=False, min_periods=14).mean()
     out["atr_14_pct"] = atr_14 / close
 
-    out["hv_10"] = out["ret_1d"].rolling(10, min_periods=10).std(ddof=1) * np.sqrt(252.0)
-    out["hv_20"] = out["ret_1d"].rolling(20, min_periods=20).std(ddof=1) * np.sqrt(252.0)
+    out["hv_10"] = out["ret_1d"].rolling(10, min_periods=10).std(ddof=1) * np.sqrt(ann_bars)
+    out["hv_20"] = out["ret_1d"].rolling(20, min_periods=20).std(ddof=1) * np.sqrt(ann_bars)
     out["vol_regime_ratio"] = (out["hv_10"] / out["hv_20"].replace(0.0, np.nan)).fillna(1.0) - 1.0
 
     hl_log = np.log((high / low).clip(lower=1e-6))
     co_log = np.log((close / open_p).clip(lower=1e-6))
     parkinson_var = (hl_log**2).rolling(20, min_periods=20).mean() / (4.0 * np.log(2.0))
-    out["parkinson_vol_20"] = np.sqrt(parkinson_var.clip(lower=0.0) * 252.0)
+    out["parkinson_vol_20"] = np.sqrt(parkinson_var.clip(lower=0.0) * ann_bars)
     gk_bar = 0.5 * (hl_log**2) - (2.0 * np.log(2.0) - 1.0) * (co_log**2)
-    out["garman_klass_20"] = np.sqrt(gk_bar.rolling(20, min_periods=20).mean().clip(lower=0.0) * 252.0)
+    out["garman_klass_20"] = np.sqrt(gk_bar.rolling(20, min_periods=20).mean().clip(lower=0.0) * ann_bars)
 
     # Trend, channels & distance
     bb_mid = close.rolling(20, min_periods=20).mean()

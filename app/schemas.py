@@ -146,6 +146,9 @@ class PaperTradeRequest(BaseModel):
     confidence_pct: int = Field(default=50, ge=0, le=100)
     z_score: float = 0.0
     notes: str = ""
+    currency: str | None = Field(
+        default=None, pattern="^(INR|USD)$", description="Price currency; inferred from the symbol when omitted"
+    )
 
 
 class ReconcileJournalRequest(BaseModel):
@@ -171,6 +174,13 @@ class AlgoOrderRequest(BaseModel):
     tag: str = Field(default="blogspro_quant", max_length=40)
     dry_run: bool = True
     confirm_live: bool = False
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=64,
+        pattern="^[A-Za-z0-9_.:-]+$",
+        description="Client-generated unique key; a reused key on a live order is rejected (HTTP 409)",
+    )
 
 
 class ExecuteDecisionRequest(BaseModel):
@@ -184,6 +194,20 @@ class ExecuteDecisionRequest(BaseModel):
     order_type: str = Field(default="MARKET", pattern="^(MARKET|LIMIT)$")
     dry_run: bool = True
     confirm_live: bool = False
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=64,
+        pattern="^[A-Za-z0-9_.:-]+$",
+        description="Client-generated unique key; a reused key on a live order is rejected (HTTP 409)",
+    )
+
+
+class KillSwitchRequest(BaseModel):
+    """Runtime trading halt toggle; halting optionally cancels open broker orders."""
+
+    halted: bool = True
+    cancel_open: bool = False
 
 
 class AutopilotRunRequest(BaseModel):

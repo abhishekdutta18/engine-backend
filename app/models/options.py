@@ -92,6 +92,8 @@ def analyze_option_chain(chain_rows: list[dict[str, Any]], window_strikes: int =
         parsed_rows.append(
             {
                 "strike": strike,
+                "ce_instrument_key": ce.get("instrument_key"),
+                "pe_instrument_key": pe.get("instrument_key"),
                 "ce_ltp": ce_ltp,
                 "ce_oi": ce_oi,
                 "ce_iv": float(ce_gk.get("iv") or 0.0),

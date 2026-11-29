@@ -461,6 +461,11 @@
         <span class="badge"><span class="dot" id="healthDot"></span><span id="healthText">Connecting...</span></span>
         <span class="badge" id="tokenStatusBadge" style="display:none;"></span>
         <span class="badge" id="instCountPill" style="display:none;"></span>
+        <span class="badge" id="apiKeyBadge">
+          <label for="apiKeyInput" style="margin:0;">API Key</label>
+          <input type="password" id="apiKeyInput" autocomplete="off" placeholder="ENGINE_API_KEY" style="width:150px; min-height:24px; padding:2px 6px; font-size:0.72rem;" />
+          <button type="button" class="btn-secondary" id="apiKeySaveBtn" style="min-height:24px; padding:2px 8px; font-size:0.72rem;">Save</button>
+        </span>
       </div>
     </header>
 
@@ -594,6 +599,16 @@
         <div>
           <label for="btHorizon">Horizon</label>
           <input type="number" id="btHorizon" value="1" min="1" max="20" required />
+        </div>
+        <div>
+          <label for="btTf">Time Band</label>
+          <select id="btTf">
+            <option value="1d" selected>1 Day (1d)</option>
+            <option value="1w">1 Week (1w)</option>
+            <option value="1h">1 Hour (1h)</option>
+            <option value="15m">15 Min (15m)</option>
+            <option value="5m">5 Min (5m)</option>
+          </select>
         </div>
         <div>
           <label for="btWindow">Train Window</label>
@@ -861,7 +876,41 @@
       console.warn("BlogsPro chart-engine fallback active:", e);
     }
 
-    const headers = () => ({ "Content-Type": "application/json" });
+    // Engine API key lives in sessionStorage only (cleared when the tab closes), never localStorage.
+    const API_KEY_STORAGE = "engineApiKey";
+    const TICK_STALE_MS = 30000;
+    const readApiKey = () => {
+      try {
+        return sessionStorage.getItem(API_KEY_STORAGE) || "";
+      } catch (err) {
+        console.warn("sessionStorage unavailable; API key not persisted:", err);
+        return "";
+      }
+    };
+    const authHeaders = () => {
+      const key = readApiKey();
+      return key ? { "X-API-Key": key } : {};
+    };
+    const headers = () => ({ "Content-Type": "application/json", ...authHeaders() });
+    const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+    const ccySym = (currency, symbol = "") =>
+      currency === "USD" || (!currency && String(symbol).endsWith("-USD")) ? "$" : "₹";
+    const fmtNum = (v, dp = 2) => (v == null || !Number.isFinite(Number(v)) ? "-" : Number(v).toFixed(dp));
+
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    apiKeyInput.value = readApiKey();
+    document.getElementById("apiKeySaveBtn").addEventListener("click", () => {
+      const key = apiKeyInput.value.trim();
+      try {
+        if (key) sessionStorage.setItem(API_KEY_STORAGE, key);
+        else sessionStorage.removeItem(API_KEY_STORAGE);
+        document.getElementById("apiKeySaveBtn").textContent = key ? "Saved" : "Cleared";
+      } catch (err) {
+        console.warn("Unable to store API key in sessionStorage:", err);
+        document.getElementById("apiKeySaveBtn").textContent = "Not saved";
+      }
+    });
     const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? "-" : `${(Number(v) * 100).toFixed(2)}%`);
     const setStatus = (el, msg, isErr = false) => {
       el.textContent = msg;
@@ -879,7 +928,7 @@
         const d = await r.json();
         if (!r.ok) throw new Error();
         dot.className = "dot ok";
-        txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"}`;
+        txt.textContent = `ONLINE · Upstox:${d.upstox_configured ? "ON" : "OFF"} · WS:${d.upstox_ws_enabled ? "ON" : "OFF"} · Auth:${d.auth_required ? "ON" : "OFF"}${d.trading_halted ? " · TRADING HALTED" : ""}`;
         const tfmEl = document.getElementById("timesfmBadge");
         if (tfmEl) tfmEl.textContent = `TimesFM 2.5: ${d.timesfm_enabled ? "ON" : "OFF"}`;
         const ts = d.upstox_token_status || {};
@@ -964,15 +1013,17 @@
         instDropdown.innerHTML = d.items?.length
           ? d.items
               .map(
-                (it) => `<div class="search-item" data-key="${it.instrument_key}" data-sym="${it.trading_symbol}">
-                  <span><strong>${it.trading_symbol}</strong> · ${it.name}</span>
-                  <small>${it.segment} · ${it.instrument_key}</small>
+                (it) => `<div class="search-item" data-key="${escHtml(it.instrument_key)}" data-sym="${escHtml(it.trading_symbol)}">
+                  <span><strong>${escHtml(it.trading_symbol)}</strong> · ${escHtml(it.name)}</span>
+                  <small>${escHtml(it.segment)} · ${escHtml(it.instrument_key)}</small>
                 </div>`
               )
               .join("")
           : `<div class="search-item"><span>No matching instruments</span></div>`;
         instDropdown.classList.remove("hidden");
-      } catch {}
+      } catch (err) {
+        console.warn("Instrument search failed:", err);
+      }
     }
     fetchInstruments("");
 
@@ -1037,8 +1088,8 @@
         <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d9d4c7" stroke-width="1"/>
         <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${maxY.toFixed(2)}</text>
         <text x="${padL - 6}" y="${H - padB}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${minY.toFixed(2)}</text>
-        <text x="${padL}" y="${H - 8}" font-size="10" fill="#4b4944" font-family="monospace">${points[0].ts}</text>
-        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${path.length ? path[path.length - 1].label : points[points.length - 1].ts}</text>
+        <text x="${padL}" y="${H - 8}" font-size="10" fill="#4b4944" font-family="monospace">${escHtml(points[0].ts)}</text>
+        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10" fill="#4b4944" font-family="monospace">${escHtml(path.length ? path[path.length - 1].label : points[points.length - 1].ts)}</text>
         ${extra}
         <path d="${linePath}" fill="none" stroke="#151412" stroke-width="1.8"/>
       `;
@@ -1054,7 +1105,7 @@
         ? slice
             .map(([k, v]) => {
               const w = Math.min(100, (Math.abs(v) / maxAbs) * 100).toFixed(1);
-              return `<div class="bar-row"><span>${k}</span><div class="bar-track"><div class="bar-fill ${v < 0 ? "neg" : ""}" style="width:${w}%"></div></div><span style="text-align:right;">${(v * 10000).toFixed(1)} bps</span></div>`;
+              return `<div class="bar-row"><span>${escHtml(k)}</span><div class="bar-track"><div class="bar-fill ${v < 0 ? "neg" : ""}" style="width:${w}%"></div></div><span style="text-align:right;">${(v * 10000).toFixed(1)} bps</span></div>`;
             })
             .join("")
         : "<p>No attributions returned.</p>";
@@ -1067,8 +1118,13 @@
 
     // Predict
     let activeTickStream = null;
+    let predictAbort = null;
     document.getElementById("predictForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      // A newer submit (chip click, screener row) cancels the in-flight one so stale results never render
+      if (predictAbort) predictAbort.abort();
+      predictAbort = new AbortController();
+      const { signal } = predictAbort;
       if (activeTickStream) {
         activeTickStream.close();
         activeTickStream = null;
@@ -1087,8 +1143,9 @@
             method: "POST",
             headers: headers(),
             body: JSON.stringify({ symbol: sym, horizon: h, timeframe: tf, use_timesfm: true, include_attributions: true }),
+            signal,
           }),
-          fetch(apiUrl(`/chart-spec?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&kind=candlestick`)),
+          fetch(apiUrl(`/chart-spec?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&kind=candlestick`), { signal }),
         ]);
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
@@ -1104,16 +1161,17 @@
         const isHold = act === "HOLD";
         document.getElementById("decisionBanner").innerHTML = `
           <div>
-            <span class="decision-action ${actCls}">${act}</span>
-            <span style="margin-left:10px; font-size:0.84rem; color:var(--ink-2);">${(dec.rationale || []).join(" · ")}</span>
+            <span class="decision-action ${actCls}">${escHtml(act)}</span>
+            ${dec.llm_context?.veto_flag ? '<span class="decision-action sell" style="margin-left:8px;">LLM VETO</span>' : ""}
+            <span style="margin-left:10px; font-size:0.84rem; color:var(--ink-2);">${(dec.rationale || []).map(escHtml).join(" · ")}</span>
           </div>
           <div class="decision-meta">
-            <span>Size: <strong>${dec.position_size_pct ?? 0}%</strong></span>
-            <span>Conf: <strong>${dec.confidence_pct ?? 0}%</strong></span>
-            <span>Entry: <strong>${dec.entry_price ?? "-"}</strong></span>
-            <span>SL: <strong>${dec.stop_loss ?? "-"}</strong></span>
-            <span>Target: <strong>${dec.target_price ?? "-"}</strong></span>
-            <span>R:R: <strong>${dec.risk_reward ?? "-"}x</strong></span>
+            <span>Size: <strong>${escHtml(dec.position_size_pct ?? 0)}%</strong></span>
+            <span>Conf: <strong>${escHtml(dec.confidence_pct ?? 0)}%</strong></span>
+            <span>Entry: <strong>${escHtml(dec.entry_price ?? "-")}</strong></span>
+            <span>SL: <strong>${escHtml(dec.stop_loss ?? "-")}</strong></span>
+            <span>Target: <strong>${escHtml(dec.target_price ?? "-")}</strong></span>
+            <span>R:R: <strong>${escHtml(dec.risk_reward ?? "-")}x</strong></span>
             <button type="button" class="btn-secondary" id="confluenceBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Multi-TF Confluence</button>
             <button type="button" class="btn-secondary" id="loadTicksBtn" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Live Ticks</button>
             <button type="button" class="btn-primary" id="logTradeBtn" ${isHold ? "disabled title='Only directional signals (BUY/SELL) can be logged'" : ""} style="min-height:28px; padding:3px 10px; font-size:0.74rem;">Log to Journal</button>
@@ -1184,12 +1242,15 @@
               const arrow = prevLtp == null ? "" : (latest.ltp > prevLtp ? " ▲" : (latest.ltp < prevLtp ? " ▼" : ""));
               prevLtp = latest.ltp;
               box.classList.remove("hidden", "error");
-              box.innerHTML = `<strong>LIVE STREAM (${list.length} ticks)</strong> · LTP: <strong>${pfx}${latest.ltp}${arrow}</strong> · LTQ: ${latest.ltq} · VTT: ${latest.vtt ?? "-"} · ${latest.ts} <button type="button" class="btn-secondary" id="jumpToJournalBtn" style="margin-left:10px; min-height:24px; padding:2px 8px; font-size:0.72rem;">Open Autopilot &amp; P&amp;L →</button>`;
+              box.innerHTML = `<strong>LIVE STREAM (${list.length} ticks)</strong> · LTP: <strong>${pfx}${escHtml(latest.ltp)}${arrow}</strong> · LTQ: ${escHtml(latest.ltq)} · VTT: ${escHtml(latest.vtt ?? "-")} · ${escHtml(latest.ts)} <button type="button" class="btn-secondary" id="jumpToJournalBtn" style="margin-left:10px; min-height:24px; padding:2px 8px; font-size:0.72rem;">Open Autopilot &amp; P&amp;L →</button>`;
               const jmp = document.getElementById("jumpToJournalBtn");
               if (jmp) {
                 jmp.onclick = () => document.querySelector('.tab-btn[data-tab="screen"]').click();
               }
-            } catch {}
+            } catch (err) {
+              console.warn("Malformed tick stream frame:", err);
+              setStatus(box, `Tick stream frame could not be parsed (${err.message}); waiting for next update...`, true);
+            }
           };
           activeTickStream.onerror = () => {
             setStatus(box, `Stream reconnecting for ${sym}...`);
@@ -1197,6 +1258,9 @@
         });
         document.getElementById("logTradeBtn").addEventListener("click", async () => {
           const box = document.getElementById("journalLogBox");
+          const logBtn = document.getElementById("logTradeBtn");
+          if (logBtn.disabled) return;
+          logBtn.disabled = true;
           try {
             const jr = await fetch(apiUrl("/journal/trade"), {
               method: "POST",
@@ -1219,30 +1283,10 @@
             setStatus(box, `Logged Paper Trade #${jd.id}: ${jd.symbol} ${jd.action} @ ${jd.entry_price} (SL ${jd.stop_loss}, Target ${jd.target_price})`);
           } catch (err) {
             setStatus(box, err.message, true);
+          } finally {
+            logBtn.disabled = false;
           }
         });
-
-        document.getElementById("llmScoreBtn").onclick = async () => {
-          const txt = document.getElementById("llmTextInput").value.trim();
-          const box = document.getElementById("journalLogBox");
-          if (!txt) {
-            setStatus(box, "Enter headline or filing text to score with Groq.", true);
-            return;
-          }
-          setStatus(box, `Scoring unstructured text for ${sym} via GroqCloud...`);
-          try {
-            const lr = await fetch(apiUrl("/llm/score"), {
-              method: "POST",
-              headers: headers(),
-              body: JSON.stringify({ symbol: sym, text: txt, deep_reasoning: true }),
-            });
-            const ld = await lr.json();
-            if (!lr.ok) throw new Error(ld.detail || `HTTP ${lr.status}`);
-            setStatus(box, `Groq (${ld.model}): signal=${ld.signal_value} · veto=${ld.veto_flag ? "ACTIVE" : "NO"} · conf=${ld.confidence} — ${ld.rationale}`, Boolean(ld.veto_flag));
-          } catch (err) {
-            setStatus(box, err.message, true);
-          }
-        };
 
         const aa = (d.components || {}).adaptive_alpha || {};
         const kpis = [
@@ -1263,7 +1307,7 @@
           try {
             candleWrap.innerHTML = bpRenderChart(await cRes.json(), { theme: "light" });
           } catch (chartErr) {
-            candleWrap.innerHTML = `<div class="banner error">Chart render error: ${chartErr.message}</div>`;
+            candleWrap.innerHTML = `<div class="banner error">Chart render error: ${escHtml(chartErr.message)}</div>`;
           }
         } else if (!cRes.ok) {
           candleWrap.innerHTML = `<div class="banner error">Candlestick chart unavailable (HTTP ${cRes.status})</div>`;
@@ -1283,10 +1327,11 @@
           2
         );
       } catch (err) {
+        if (err.name === "AbortError") return; // superseded by a newer prediction request
         results.classList.add("hidden");
         setStatus(status, err.message, true);
       } finally {
-        btn.disabled = false;
+        if (!signal.aborted) btn.disabled = false;
       }
     });
 
@@ -1329,7 +1374,7 @@
             .map((s) => bpRenderChart(s, { theme: "light" }))
             .join("");
         } else {
-          chartsEl.innerHTML = `<pre>${JSON.stringify(d.progression, null, 2)}</pre>`;
+          chartsEl.innerHTML = `<pre>${escHtml(JSON.stringify(d.progression, null, 2))}</pre>`;
         }
       } catch (err) {
         resEl.classList.add("hidden");
@@ -1354,6 +1399,7 @@
           body: JSON.stringify({
             symbol: document.getElementById("btSymbol").value.trim(),
             horizon: Number(document.getElementById("btHorizon").value),
+            timeframe: document.getElementById("btTf").value,
             train_window: Number(document.getElementById("btWindow").value),
             step_size: Number(document.getElementById("btStep").value),
             cost_bps: Number(document.getElementById("btCost").value),
@@ -1371,6 +1417,7 @@
           ["Benchmark Return", pct(d.benchmark_return || 0), ""],
           ["Ann. Sharpe", d.annualized_sharpe.toFixed(2), ""],
           ["Max Drawdown", pct(d.max_drawdown), "down"],
+          ["Timeframe", `${escHtml(d.timeframe || "1d")} · ${fmtNum(d.periods_per_year, 0)} periods/yr`, ""],
         ]
           .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
@@ -1430,12 +1477,12 @@
           .sort((a, b) => b[1] - a[1])
           .map(([sym, w]) => {
             const wp = (w * 100).toFixed(1);
-            return `<div class="bar-row"><span>${sym}</span><div class="bar-track"><div class="bar-fill" style="width:${wp}%"></div></div><span style="text-align:right;">${wp}%</span></div>`;
+            return `<div class="bar-row"><span>${escHtml(sym)}</span><div class="bar-track"><div class="bar-fill" style="width:${wp}%"></div></div><span style="text-align:right;">${wp}%</span></div>`;
           })
           .join("");
         const rows = (d.asset_forecasts || []).map((a) => {
           const w = ((d.weights || {})[a.symbol] || 0) * 100;
-          return `<tr><td>${a.symbol}</td><td>${pct(a.mean)}</td><td>${pct(a.std_dev)}</td><td>${pct(a.var_95)}</td><td>${a.vol_method}</td><td>${a.has_timesfm ? "ON" : "OFF"}</td><td style="font-weight:700;">${w.toFixed(1)}%</td></tr>`;
+          return `<tr><td>${escHtml(a.symbol)}</td><td>${pct(a.mean)}</td><td>${pct(a.std_dev)}</td><td>${pct(a.var_95)}</td><td>${escHtml(a.vol_method)}</td><td>${a.has_timesfm ? "ON" : "OFF"}</td><td style="font-weight:700;">${w.toFixed(1)}%</td></tr>`;
         }).join("");
         document.getElementById("optTable").innerHTML =
           `<thead><tr><th>Symbol</th><th>μ</th><th>σ</th><th>VaR 95%</th><th>Vol</th><th>TimesFM</th><th>Weight</th></tr></thead><tbody>${rows}</tbody>`;
@@ -1471,11 +1518,11 @@
         }
         resEl.classList.remove("hidden");
         if (d.available_expiries?.length) {
-          expSel.innerHTML = d.available_expiries.map((x) => `<option value="${x}" ${x === d.expiry ? "selected" : ""}>${x}</option>`).join("");
+          expSel.innerHTML = d.available_expiries.map((x) => `<option value="${escHtml(x)}" ${x === d.expiry ? "selected" : ""}>${escHtml(x)}</option>`).join("");
         }
         document.getElementById("fnoKpis").innerHTML = [
           ["Spot", d.spot.toFixed(2), ""],
-          ["Expiry", d.expiry, ""],
+          ["Expiry", escHtml(d.expiry), ""],
           ["PCR (OI)", d.pcr_oi.toFixed(3), d.pcr_oi >= 1 ? "up" : "down"],
           ["Max Pain", d.max_pain.toFixed(0), ""],
           ["ATM Straddle", `${d.atm_straddle.toFixed(2)} (${pct(d.atm_implied_move_pct)})`, ""],
@@ -1529,9 +1576,9 @@
         resEl.classList.remove("hidden");
         const rows = (d.results || []).map((r) => {
           const actCls = r.action.includes("BUY") ? "up" : (r.action.includes("SELL") || r.action === "REDUCE" ? "down" : "");
-          return `<tr style="cursor:pointer;" data-sym="${r.symbol}">
-            <td><strong>${r.symbol}</strong></td>
-            <td class="${actCls}"><strong>${r.action}</strong></td>
+          return `<tr style="cursor:pointer;" data-sym="${escHtml(r.symbol)}">
+            <td><strong>${escHtml(r.symbol)}</strong></td>
+            <td class="${actCls}"><strong>${escHtml(r.action)}</strong>${r.llm_veto ? ' <span class="down" title="Active LLM risk veto">VETO</span>' : ""}</td>
             <td>${r.confidence_pct}%</td>
             <td>${r.z_score.toFixed(2)}</td>
             <td class="${r.expected_return_pct >= 0 ? "up" : "down"}">${r.expected_return_pct >= 0 ? "+" : ""}${r.expected_return_pct.toFixed(2)}%</td>
@@ -1579,36 +1626,64 @@
         const pnl = t.status === "OPEN" ? t.unrealized_pnl_inr : t.realized_pnl_inr;
         const ret = t.status === "OPEN" ? t.unrealized_return_pct : t.realized_return_pct;
         const pnlTxt = pnl != null ? `${pnl >= 0 ? "+" : ""}₹${Number(pnl).toFixed(0)} (${ret >= 0 ? "+" : ""}${Number(ret || 0).toFixed(2)}%)` : "-";
-        const ltpTxt = t.ltp != null ? Number(t.ltp).toFixed(2) : (t.exit_price != null ? Number(t.exit_price).toFixed(2) : "-");
+        const cs = ccySym(t.currency, t.symbol);
+        const ltpTxt = t.ltp != null ? `${cs}${fmtNum(t.ltp)}` : (t.exit_price != null ? `${cs}${fmtNum(t.exit_price)}` : "-");
         return `<tr>
-          <td>#${t.id}</td>
-          <td><strong>${t.symbol}</strong> (${t.timeframe})</td>
-          <td>${t.action}</td>
-          <td>${Number(t.entry_price).toFixed(2)}</td>
+          <td>#${escHtml(t.id)}</td>
+          <td><strong>${escHtml(t.symbol)}</strong> (${escHtml(t.timeframe)})</td>
+          <td>${escHtml(t.action)}</td>
+          <td>${cs}${fmtNum(t.entry_price)}</td>
           <td>${ltpTxt}</td>
-          <td>${Number(t.stop_loss).toFixed(2)} / ${Number(t.target_price).toFixed(2)}</td>
-          <td class="${stCls}"><strong>${t.status}</strong></td>
+          <td>${cs}${fmtNum(t.stop_loss)} / ${cs}${fmtNum(t.target_price)}</td>
+          <td class="${stCls}"><strong>${escHtml(t.status)}</strong></td>
           <td class="${stCls}">${pnlTxt}</td>
         </tr>`;
       }).join("");
       document.getElementById("journalTable").innerHTML =
         `<thead><tr><th>ID</th><th>Symbol</th><th>Action</th><th>Entry</th><th>LTP/Exit</th><th>SL / Target</th><th>Status</th><th>P&amp;L</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No trades yet. Click "Run Autopilot Now" or "Build Stock + F&amp;O Portfolio".</td></tr>'}</tbody>`;
     }
+    let lastTickOkAt = null;
+    function renderTickStrip(strip, text, newestTickMs, error) {
+      const now = Date.now();
+      const stale = error != null || newestTickMs == null || now - newestTickMs > TICK_STALE_MS;
+      strip.replaceChildren();
+      strip.classList.toggle("error", error != null);
+      strip.append(document.createTextNode(text));
+      const meta = document.createElement("span");
+      meta.style.marginLeft = "10px";
+      meta.style.color = "var(--ink-2)";
+      meta.textContent = lastTickOkAt ? `· updated ${new Date(lastTickOkAt).toLocaleTimeString()}` : "· never updated";
+      strip.append(meta);
+      if (stale) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.style.marginLeft = "10px";
+        badge.style.color = "var(--down)";
+        badge.style.borderColor = "var(--down)";
+        badge.textContent = "STALE (>30s)";
+        badge.title = error ? `Last refresh failed: ${error}` : "No exchange tick in the last 30 seconds";
+        strip.append(badge);
+      }
+    }
     async function refreshLiveTicks() {
       const strip = document.getElementById("liveTickStrip");
       try {
         const res = await fetch(apiUrl("/ticks?limit=1"));
         const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        lastTickOkAt = Date.now();
         const entries = Object.entries(d.ticks || {}).filter(([, arr]) => arr && arr.length);
         if (!entries.length) {
-          strip.textContent = "Live Exchange Ticks: Waiting for NSE / Crypto WebSocket feed...";
-        } else {
-          strip.textContent = "LIVE TICKS: " + entries.map(([sym, arr]) => {
-            const pfx = sym.endsWith("-USD") ? "$" : "₹";
-            return `${sym.split("|").pop()}: ${pfx}${arr[0].ltp}`;
-          }).join("  |  ");
+          renderTickStrip(strip, "Live Exchange Ticks: Waiting for NSE / Crypto WebSocket feed...", null, null);
+          return;
         }
-      } catch {}
+        const newest = Math.max(...entries.map(([, arr]) => Date.parse(arr[0].ts) || 0));
+        const text = "LIVE TICKS: " + entries.map(([sym, arr]) => `${sym.split("|").pop()}: ${ccySym(null, sym)}${arr[0].ltp}`).join("  |  ");
+        renderTickStrip(strip, text, newest || null, null);
+      } catch (err) {
+        console.warn("Live tick refresh failed:", err);
+        renderTickStrip(strip, "Live Exchange Ticks: refresh failed", null, err.message);
+      }
     }
     async function loadJournal() {
       const status = document.getElementById("journalStatus");
@@ -1630,7 +1705,10 @@
     }, 5000);
     document.getElementById("refreshJournalBtn").addEventListener("click", loadJournal);
     document.getElementById("reconcileJournalBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("reconcileJournalBtn");
       const status = document.getElementById("journalStatus");
+      if (btn.disabled) return;
+      btn.disabled = true;
       setStatus(status, "Reconciling open trades against live ticks & OHLCV bars...");
       try {
         const res = await fetch(apiUrl("/journal/reconcile"), { method: "POST", headers: headers(), body: JSON.stringify({}) });
@@ -1640,6 +1718,8 @@
         renderJournal(d);
       } catch (err) {
         setStatus(status, err.message, true);
+      } finally {
+        btn.disabled = false;
       }
     });
     document.getElementById("runAutopilotBtn").addEventListener("click", async () => {
@@ -1706,11 +1786,13 @@
       const status = document.getElementById("algoStatus");
       const badge = document.getElementById("algoKillBadge");
       try {
-        const res = await fetch(apiUrl("/algo/account"));
+        const res = await fetch(apiUrl("/algo/account"), { headers: authHeaders() });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        badge.textContent = d.algo_live_trading ? "LIVE TRADING ENABLED" : "DRY-RUN ONLY (SAFE)";
-        badge.style.color = d.algo_live_trading ? "var(--down)" : "var(--up)";
+        badge.textContent = d.trading_halted
+          ? "KILL SWITCH: TRADING HALTED"
+          : (d.algo_live_trading ? "LIVE TRADING ENABLED" : "DRY-RUN ONLY (SAFE)");
+        badge.style.color = d.trading_halted || d.algo_live_trading ? "var(--down)" : "var(--up)";
         const eq = (d.funds || {}).equity || {};
         document.getElementById("algoKpis").innerHTML = [
           ["Available Margin", `₹${Number(eq.available_margin || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`, "up"],
@@ -1722,9 +1804,9 @@
           .map(([l, v, c]) => `<div class="kpi-cell"><div class="kpi-label">${l}</div><div class="kpi-val ${c}">${v}</div></div>`)
           .join("");
         const orows = (d.orders || []).map((o) => `<tr>
-          <td>${o.order_id || "-"}</td><td>${o.tradingsymbol || o.instrument_token || "-"}</td>
-          <td>${o.transaction_type || "-"}</td><td>${o.quantity ?? "-"}</td>
-          <td>${o.order_type || "-"}</td><td>${o.status || "-"}</td>
+          <td>${escHtml(o.order_id || "-")}</td><td>${escHtml(o.tradingsymbol || o.instrument_token || "-")}</td>
+          <td>${escHtml(o.transaction_type || "-")}</td><td>${escHtml(o.quantity ?? "-")}</td>
+          <td>${escHtml(o.order_type || "-")}</td><td>${escHtml(o.status || "-")}</td>
         </tr>`).join("");
         document.getElementById("algoOrdersTable").innerHTML =
           `<thead><tr><th>Order ID</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Type</th><th>Status</th></tr></thead><tbody>${orows || '<tr><td colspan="6">No orders placed today.</td></tr>'}</tbody>`;
@@ -1747,6 +1829,20 @@
       const status = document.getElementById("algoStatus");
       const raw = document.getElementById("algoRaw");
       const dryRun = document.getElementById("algoDryRun").checked;
+      const symbol = document.getElementById("algoSymbol").value.trim();
+      const capital = Number(document.getElementById("algoCapital").value);
+      if (!dryRun) {
+        const ok = window.confirm(
+          `Place a LIVE Upstox order for ${symbol} with up to ₹${capital.toLocaleString("en-IN")}?\n\n` +
+            "This sends a real order to your broker. No broker stop-loss leg is attached; set a manual or GTT stop-loss."
+        );
+        if (!ok) {
+          setStatus(status, "Live order cancelled before submission.");
+          return;
+        }
+      }
+      // One key per submission: a retried or double-sent request is rejected by the server (409), not re-placed
+      const idempotencyKey = `ui-${crypto.randomUUID()}`;
       btn.disabled = true;
       setStatus(status, dryRun ? "Simulating V3 order from Decision Engine..." : "Sending LIVE Upstox V3 order...");
       try {
@@ -1754,12 +1850,13 @@
           method: "POST",
           headers: headers(),
           body: JSON.stringify({
-            symbol: document.getElementById("algoSymbol").value.trim(),
-            capital_inr: Number(document.getElementById("algoCapital").value),
+            symbol,
+            capital_inr: capital,
             timeframe: document.getElementById("algoTf").value,
             product: document.getElementById("algoProduct").value,
             dry_run: dryRun,
             confirm_live: !dryRun,
+            idempotency_key: idempotencyKey,
           }),
         });
         const d = await res.json();
@@ -1767,7 +1864,12 @@
         if (d.order?.mode === "SKIPPED_HOLD") {
           setStatus(status, d.order.reason || "Decision is HOLD; no order generated.");
         } else {
-          setStatus(status, `${d.order?.mode || "OK"}: ${d.order?.payload?.transaction_type} ${d.order?.payload?.quantity} × ${d.order?.payload?.instrument_token} (Est ₹${d.order?.estimated_value_inr})`);
+          const warn = [d.bracket_warning, ...(d.warnings || [])].filter(Boolean).join(" · ");
+          setStatus(
+            status,
+            `${d.order?.mode || "OK"}: ${d.order?.payload?.transaction_type} ${d.order?.payload?.quantity} × ${d.order?.payload?.instrument_token} (Est ₹${d.order?.estimated_value_inr})${warn ? " — " + warn : ""}`,
+            Boolean(d.bracket_warning && !dryRun)
+          );
         }
         raw.classList.remove("hidden");
         raw.textContent = JSON.stringify(d, null, 2);

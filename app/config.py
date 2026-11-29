@@ -39,6 +39,7 @@ class Settings:
     groq_timeout_sec: float = 5.0
     groq_ttl_hours: float = 4.0
     enable_groq_sidecar: bool = True
+    usd_inr_rate: float = 85.0
 
 
 def load_settings() -> Settings:
@@ -84,4 +85,18 @@ def load_settings() -> Settings:
         groq_timeout_sec=float(os.getenv("GROQ_TIMEOUT_SEC", "5.0")),
         groq_ttl_hours=float(os.getenv("GROQ_TTL_HOURS", "4.0")),
         enable_groq_sidecar=os.getenv("ENABLE_GROQ_SIDECAR", "true").lower() in {"1", "true", "yes"},
+        usd_inr_rate=_positive_float(os.getenv("USD_INR_RATE"), default=85.0),
     )
+
+
+def _positive_float(raw: str | None, default: float) -> float:
+    """Parse a strictly positive float env value, using `default` when unset and failing fast when invalid."""
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Expected a positive number, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"Expected a positive number, got {raw!r}")
+    return value
