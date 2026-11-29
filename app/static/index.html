@@ -1612,7 +1612,8 @@
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-        setStatus(status, `Autopilot complete: opened ${d.opened_now} trade(s), reconciled ${d.reconciled_now}. Net P&L: ₹${d.journal_summary?.net_pnl_inr ?? 0}`);
+        const sigTxt = (d.signals || []).map((s) => `${s.symbol.split("|").pop()}: ${s.action} (z=${s.z_score})`).join(" | ");
+        setStatus(status, `Autopilot (${d.market || "all"}): opened ${d.opened_now}, reconciled ${d.reconciled_now}. Net P&L: ₹${d.journal_summary?.net_pnl_inr ?? 0}${sigTxt ? " — " + sigTxt : ""}`);
         await loadJournal();
       } catch (err) {
         setStatus(status, err.message, true);

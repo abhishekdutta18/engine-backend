@@ -1116,10 +1116,15 @@ class EngineService:
         return {
             "timeframe": req.timeframe,
             "horizon": req.horizon,
+            "market": req.market,
             "budget_inr": req.budget_inr,
             "reconciled_now": rec.get("reconciled_now", 0),
             "opened_now": len(opened),
             "opened_trades": opened,
+            "signals": [
+                {"symbol": r["symbol"], "action": r["action"], "z_score": r["z_score"]}
+                for r in scan.get("results", [])
+            ],
             "journal_summary": journal["summary"],
         }
 
@@ -1158,10 +1163,14 @@ class EngineService:
                 dec = self.make_decision(symbol=sym, horizon=req.horizon, timeframe=req.timeframe, include_fno=False)
                 entry = float(dec["entry_price"])
                 alloc = eq_budget * w_val
-                qty = int(alloc // entry) if entry > 0 else 0
-                if qty < 1:
+                if sym.endswith("-USD"):
+                    qty = round(alloc / entry, 6) if (entry > 0 and alloc >= 10.0) else 0.0
+                    actual_cost = round(qty * entry, 2)
+                else:
+                    qty = int(alloc // entry) if entry > 0 else 0
+                    actual_cost = round(qty * entry, 2)
+                if qty <= 0:
                     continue
-                actual_cost = round(qty * entry, 2)
                 leg = {
                     "symbol": sym,
                     "weight": round(w_val, 4),
