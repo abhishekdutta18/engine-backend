@@ -12,7 +12,7 @@ from typing import AsyncIterator, Union
 import numpy as np
 import requests
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.data.crypto_feed import stream_coinbase_ticks
@@ -357,6 +357,31 @@ def algo_execute_decision(req: ExecuteDecisionRequest) -> dict[str, object]:
 def get_ticks(symbol: str | None = None, limit: int = 100) -> dict[str, object]:
     """Return live WebSocket/quote tick-level data for a symbol or all active symbols."""
     return get_service().get_live_ticks(symbol=symbol, limit=max(1, min(limit, 500)))
+
+
+@app.get("/ticks/stream")
+async def stream_ticks(symbol: str | None = None) -> StreamingResponse:
+    """Continuous Server-Sent Events (SSE) stream of live exchange ticks."""
+    import json as _json
+
+    async def _gen() -> AsyncIterator[str]:
+        svc = get_service()
+        last_sent = ""
+        for _ in range(3600):
+            payload = svc.get_live_ticks(symbol=symbol, limit=5)
+            encoded = _json.dumps(payload)
+            if encoded != last_sent:
+                last_sent = encoded
+                yield f"data: {encoded}\n\n"
+            else:
+                yield ": heartbeat\n\n"
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/ticks/ingest")

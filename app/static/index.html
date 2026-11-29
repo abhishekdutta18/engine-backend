@@ -1054,8 +1054,13 @@
     });
 
     // Predict
+    let activeTickStream = null;
     document.getElementById("predictForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (activeTickStream) {
+        activeTickStream.close();
+        activeTickStream = null;
+      }
       const btn = document.getElementById("predBtn");
       const status = document.getElementById("predStatus");
       const results = document.getElementById("predResults");
@@ -1119,23 +1124,42 @@
             setStatus(box, err.message, true);
           }
         });
-        document.getElementById("loadTicksBtn").addEventListener("click", async () => {
+        document.getElementById("loadTicksBtn").addEventListener("click", () => {
+          const btn = document.getElementById("loadTicksBtn");
           const box = document.getElementById("tickTapeBox");
-          setStatus(box, `Fetching tick-level feed for ${sym}...`);
-          try {
-            const tr = await fetch(apiUrl(`/ticks?symbol=${encodeURIComponent(sym)}&limit=10`));
-            const td = await tr.json();
-            if (!tr.ok) throw new Error(td.detail || `HTTP ${tr.status}`);
-            const list = (td.ticks || {})[sym] || [];
-            if (!list.length) {
-              setStatus(box, `No live ticks buffered yet for ${sym}.`);
-            } else {
-              const latest = list[0];
-              setStatus(box, `Tick Tape (${list.length} buffered) · Latest LTP: ${latest.ltp} · LTQ: ${latest.ltq} · VTT: ${latest.vtt ?? "-"} · OI: ${latest.oi} · ${latest.ts}`);
-            }
-          } catch (err) {
-            setStatus(box, err.message, true);
+          if (activeTickStream) {
+            activeTickStream.close();
+            activeTickStream = null;
+            btn.textContent = "Live Ticks";
+            return;
           }
+          btn.textContent = "Stop Live Stream";
+          setStatus(box, `Connecting continuous tick stream for ${sym}...`);
+          let prevLtp = null;
+          activeTickStream = new EventSource(apiUrl(`/ticks/stream?symbol=${encodeURIComponent(sym)}`));
+          activeTickStream.onmessage = (ev) => {
+            try {
+              const td = JSON.parse(ev.data);
+              const list = (td.ticks || {})[sym] || [];
+              if (!list.length) {
+                setStatus(box, `Streaming live for ${sym}: waiting for next exchange tick...`);
+                return;
+              }
+              const latest = list[0];
+              const pfx = sym.endsWith("-USD") ? "$" : "₹";
+              const arrow = prevLtp == null ? "" : (latest.ltp > prevLtp ? " ▲" : (latest.ltp < prevLtp ? " ▼" : ""));
+              prevLtp = latest.ltp;
+              box.classList.remove("hidden", "error");
+              box.innerHTML = `<strong>LIVE STREAM (${list.length} ticks)</strong> · LTP: <strong>${pfx}${latest.ltp}${arrow}</strong> · LTQ: ${latest.ltq} · VTT: ${latest.vtt ?? "-"} · ${latest.ts} <button type="button" class="btn-secondary" id="jumpToJournalBtn" style="margin-left:10px; min-height:24px; padding:2px 8px; font-size:0.72rem;">Open Autopilot &amp; P&amp;L →</button>`;
+              const jmp = document.getElementById("jumpToJournalBtn");
+              if (jmp) {
+                jmp.onclick = () => document.querySelector('.tab-btn[data-tab="screen"]').click();
+              }
+            } catch {}
+          };
+          activeTickStream.onerror = () => {
+            setStatus(box, `Stream reconnecting for ${sym}...`);
+          };
         });
         document.getElementById("logTradeBtn").addEventListener("click", async () => {
           const box = document.getElementById("journalLogBox");
