@@ -165,7 +165,7 @@ def test_autopilot_run_and_budgeted_portfolio(tmp_path: Path) -> None:
         "open_interest": 500.0,
     }
     crypto_req = {**portfolio_req, "market": "crypto"}
-    with patch("app.service.fetch_deribit_atm_option", return_value=mock_deribit), patch(
+    with patch("app.engine.autopilot.fetch_deribit_atm_option", return_value=mock_deribit), patch(
         "app.service.EngineService.make_decision", bullish_underlying
     ):
         small_res = client.post("/autopilot/build-portfolio", json={**crypto_req, "log_paper_trades": False})
