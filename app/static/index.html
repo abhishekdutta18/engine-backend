@@ -1521,9 +1521,12 @@
         const d = await res.json();
         const entries = Object.entries(d.ticks || {}).filter(([, arr]) => arr && arr.length);
         if (!entries.length) {
-          strip.textContent = "Live Exchange Ticks: Waiting for NSE market feed (Mon–Fri 09:15–15:30 IST)...";
+          strip.textContent = "Live Exchange Ticks: Waiting for NSE / Crypto WebSocket feed...";
         } else {
-          strip.textContent = "LIVE TICKS: " + entries.map(([sym, arr]) => `${sym.split("|").pop()}: ₹${arr[0].ltp}`).join("  |  ");
+          strip.textContent = "LIVE TICKS: " + entries.map(([sym, arr]) => {
+            const pfx = sym.endsWith("-USD") ? "$" : "₹";
+            return `${sym.split("|").pop()}: ${pfx}${arr[0].ltp}`;
+          }).join("  |  ");
         }
       } catch {}
     }

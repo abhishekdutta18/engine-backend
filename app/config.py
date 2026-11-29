@@ -31,6 +31,8 @@ class Settings:
     slippage_bps: float
     algo_live_trading: bool = False
     algo_max_order_value_inr: float = 100000.0
+    enable_crypto_ws: bool = True
+    crypto_ws_symbols: tuple[str, ...] = ("BTC-USD", "ETH-USD", "SOL-USD")
 
 
 def load_settings() -> Settings:
@@ -66,4 +68,8 @@ def load_settings() -> Settings:
         slippage_bps=float(os.getenv("SLIPPAGE_BPS", "5.0")),
         algo_live_trading=os.getenv("ALGO_LIVE_TRADING", "false").lower() in {"1", "true", "yes"},
         algo_max_order_value_inr=float(os.getenv("ALGO_MAX_ORDER_VALUE_INR", "100000.0")),
+        enable_crypto_ws=os.getenv("ENABLE_CRYPTO_WS", "true").lower() in {"1", "true", "yes"},
+        crypto_ws_symbols=tuple(
+            s.strip() for s in os.getenv("CRYPTO_WS_SYMBOLS", "BTC-USD,ETH-USD,SOL-USD").split(",") if s.strip()
+        ),
     )

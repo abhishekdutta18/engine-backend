@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.data.crypto_feed import stream_coinbase_ticks
 from app.data.instruments import InstrumentCatalog
 from app.data.upstox_feed import parse_upstox_tick_payload
 from app.models.options import black_scholes_greeks
@@ -60,10 +61,11 @@ def get_catalog() -> InstrumentCatalog:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage optional Upstox V3 WebSocket background ingestion task."""
+    """Manage Upstox V3 and 24/7 Coinbase Crypto WebSocket background ingestion tasks."""
     svc = get_service()
     stop_event = asyncio.Event()
     ws_task: asyncio.Task[None] | None = None
+    crypto_task: asyncio.Task[None] | None = None
 
     if svc.settings.enable_upstox_ws and svc.settings.upstox_access_token and svc.settings.upstox_ws_instruments:
         async def _on_tick(msg: bytes | str) -> None:
@@ -78,16 +80,29 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             )
         )
 
+    if svc.settings.enable_crypto_ws and svc.settings.crypto_ws_symbols:
+        async def _on_crypto_feeds(feeds: dict[str, object]) -> None:
+            svc.ingest_ticks(feeds)
+
+        crypto_task = asyncio.create_task(
+            stream_coinbase_ticks(
+                product_ids=list(svc.settings.crypto_ws_symbols),
+                on_feeds=_on_crypto_feeds,
+                stop_event=stop_event,
+            )
+        )
+
     try:
         yield
     finally:
         stop_event.set()
-        if ws_task is not None:
-            ws_task.cancel()
-            try:
-                await ws_task
-            except asyncio.CancelledError:
-                pass
+        for task in (ws_task, crypto_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
 
 app = FastAPI(title="BlogsPro Quantitative Stock Engine", version="1.1.0", lifespan=lifespan)
@@ -179,6 +194,7 @@ def health() -> dict[str, object]:
         "timesfm_enabled": svc.settings.enable_timesfm,
         "upstox_configured": svc.settings.upstox_access_token is not None,
         "upstox_ws_enabled": svc.settings.enable_upstox_ws,
+        "crypto_ws_enabled": svc.settings.enable_crypto_ws,
         "upstox_token_status": tok,
         "cpu_threads": svc.settings.cpu_threads,
     }

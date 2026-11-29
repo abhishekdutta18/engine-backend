@@ -4,8 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app.data.crypto_feed import parse_coinbase_ticker
 from app.data.upstox_feed import UpstoxTickAggregator
 from tests.test_api_endpoints import _build_test_client
+
+
+def test_coinbase_crypto_ticker_parser_and_aggregator() -> None:
+    raw = '{"type":"ticker","product_id":"BTC-USD","price":"59111.82","last_size":"0.05","volume_24h":"4418.9","open_24h":"58500.0"}'
+    feeds = parse_coinbase_ticker(raw)
+    assert "BTC-USD" in feeds
+    agg = UpstoxTickAggregator()
+    bars = agg.ingest_feeds(feeds, ts_date="2026-11-29")
+    assert float(bars["BTC-USD"]["close"].iloc[0]) == 59111.82
+    ticks = agg.get_ticks("BTC-USD", limit=5)["BTC-USD"]
+    assert ticks[0]["ltp"] == 59111.82
+    assert ticks[0]["ltq"] == 0.05
 
 
 def test_tick_aggregator_ltq_accumulation_and_ring_buffer() -> None:
