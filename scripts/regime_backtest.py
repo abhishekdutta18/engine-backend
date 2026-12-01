@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import load_settings
 from app.regime.backtest import evaluate_regimes, forward_returns
+from app.regime.config import DEFAULT_STRESS_POLICY, STRESS_POLICIES
 from app.regime.history import regime_history
 from app.regime.store import UniverseStore
 
@@ -33,12 +34,14 @@ def main() -> None:
     parser.add_argument("--db", default=None, help="SQLite path (default: ENGINE_DB_PATH)")
     parser.add_argument("--horizons", type=int, nargs="+", default=[5, 20])
     parser.add_argument("--csv", default=None, help="Optional path to write the full daily history")
+    parser.add_argument("--stress-policy", choices=STRESS_POLICIES, default=DEFAULT_STRESS_POLICY)
     args = parser.parse_args()
 
     panel = UniverseStore(Path(args.db) if args.db else load_settings().db_path).load_panel()
     if panel.closes.empty:
         sys.exit("universe_eod is empty: run scripts/fetch_breadth_history.py first")
-    history = regime_history(panel)
+    history = regime_history(panel, args.stress_policy)
+    print(f"stress_policy: {args.stress_policy}")
     scored = history[history["z"].notna()]
     describe(scored)
 

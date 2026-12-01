@@ -298,3 +298,41 @@ def test_evaluate_regimes_groups_forward_returns_by_regime():
     assert out.loc["ALL", "days"] == 5  # last row has no forward return
     assert out.loc["a", "days"] == 3 and out.loc["b", "days"] == 2
     assert out.loc["a", "mean_fwd"] == pytest.approx(np.mean([np.log(1.01), np.log(102 / 99), np.log(104 / 103)]))
+
+
+STRESS_ROW = {"breadth": -0.6, "persistence": UNDETERMINED, "vts": -0.05, "rho_high": True, "rho_low": False,
+                  "dispersion_high": False}
+
+
+@pytest.mark.parametrize(
+    ("policy", "index_trend_up", "name", "corridor"),
+    [
+        ("spec", True, "breadth_collapse", (-0.30, 0.10)),
+        ("spec", False, "breadth_collapse", (-0.30, 0.10)),
+        ("trim", True, "breadth_collapse", (0.20, 0.60)),
+        ("trim", False, "breadth_collapse", (0.20, 0.60)),
+        # trend_gated: a breadth collapse while the index is still above trend is a dip, not a crash
+        ("trend_gated", True, "stress_warning", (0.40, 0.80)),
+        ("trend_gated", False, "breadth_collapse", (-0.30, 0.10)),
+    ],
+)
+def test_stress_policy_gate_selects_the_collapse_corridor(policy, index_trend_up, name, corridor):
+    call = classify_regime(**STRESS_ROW, index_trend_up=index_trend_up, stress_policy=policy)
+    assert call.name == name
+    assert call.corridor == pytest.approx(corridor)
+
+
+def test_default_stress_policy_is_trend_gated():
+    call = classify_regime(**STRESS_ROW, index_trend_up=True)
+    assert call.name == "stress_warning"
+
+
+def test_unknown_stress_policy_is_rejected():
+    with pytest.raises(ValueError, match="stress_policy"):
+        classify_regime(**STRESS_ROW, index_trend_up=True, stress_policy="yolo")
+
+
+def test_regime_state_endpoint_validates_stress_policy(tmp_path: Path) -> None:
+    client = _build_test_client(tmp_path)
+    assert client.get("/regime/state", params={"stress_policy": "yolo"}).status_code == 422
+    assert client.get("/regime/state", params={"stress_policy": "spec"}).status_code == 200

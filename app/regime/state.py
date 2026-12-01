@@ -8,7 +8,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.regime.config import MIN_DAYS, MIN_SYMBOLS
+from app.regime.config import DEFAULT_STRESS_POLICY, MIN_DAYS, MIN_SYMBOLS
 from app.regime.history import classify_row, index_series, regime_history
 from app.regime.store import UniversePanel
 from app.regime.term import roll_yield, vol_term_structure
@@ -41,19 +41,20 @@ def _term_state(last: pd.Series, term: TermInputs) -> dict[str, Any]:
     return {"roll_yield": ry, "vts": vts, "vts_source": source}
 
 
-def regime_state(panel: UniversePanel, term: TermInputs = TermInputs()) -> dict[str, Any]:
+def regime_state(panel: UniversePanel, term: TermInputs = TermInputs(),
+                 stress_policy: str = DEFAULT_STRESS_POLICY) -> dict[str, Any]:
     """Latest breadth, persistence, term structure and regime call, or an insufficient-data report."""
     n_days, n_symbols = panel.closes.shape
     coverage = {"symbols": n_symbols, "days": n_days, "min_symbols": MIN_SYMBOLS, "min_days": MIN_DAYS}
     if n_symbols < MIN_SYMBOLS or n_days < MIN_DAYS:
         return {"status": "insufficient_data", "coverage": coverage}
 
-    hist = regime_history(panel)
+    hist = regime_history(panel, stress_policy)
     if hist.empty or pd.isna(hist["z"].iloc[-1]):
         return {"status": "insufficient_data", "coverage": coverage}
     last = hist.iloc[-1]
     term_state = _term_state(last, term)
-    name, corridor, reasons = classify_row(last, term_state["vts"])
+    name, corridor, reasons = classify_row(last, term_state["vts"], stress_policy)
     _, index_source = index_series(panel)
     return {
         "status": "ok",
@@ -63,6 +64,6 @@ def regime_state(panel: UniversePanel, term: TermInputs = TermInputs()) -> dict[
                         "state": last["state"]},
         "term_structure": term_state,
         "flags": {k: bool(last[k]) for k in ("rho_low", "rho_high", "dispersion_high", "index_trend_up")},
-        "regime": {"name": name, "corridor": list(corridor), "reasons": list(reasons)},
+        "regime": {"name": name, "corridor": list(corridor), "reasons": list(reasons), "stress_policy": stress_policy},
         "coverage": {**coverage, "index_source": index_source},
     }

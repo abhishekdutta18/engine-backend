@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 # Breadth (1.1)
 PARTICIPATION_SPAN = 50  # EMA span for "trading above trend"
 Z_WINDOW = 60  # rolling z-score window for breadth components
@@ -28,3 +30,11 @@ INDEX_TREND_SPAN = 50
 # Data sufficiency
 MIN_SYMBOLS = 20
 MIN_DAYS = VR_WINDOW + HYSTERESIS_LOOKBACK
+
+# Stress policy (4): which corridor a breadth collapse maps to. 10y NIFTY 500 backtest
+# (Nov 2017 - Nov 2026): spec Sharpe 0.83 / max DD -13.3%, trim 0.73 / -20.5%,
+# trend_gated 0.84 / -12.6%; no de-risking at all 0.65 / -25.3%. One real crash (2020) decides it.
+STRESS_POLICIES = ("spec", "trim", "trend_gated")
+DEFAULT_STRESS_POLICY = os.getenv("ENGINE_STRESS_POLICY", "trend_gated").strip().lower()
+if DEFAULT_STRESS_POLICY not in STRESS_POLICIES:
+    raise ValueError(f"ENGINE_STRESS_POLICY must be one of {STRESS_POLICIES}, got {DEFAULT_STRESS_POLICY!r}")

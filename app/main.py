@@ -14,7 +14,7 @@ import logging  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 from functools import lru_cache  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import AsyncIterator, Union  # noqa: E402
+from typing import AsyncIterator, Literal, Union  # noqa: E402
 
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
@@ -27,6 +27,7 @@ from app.data.instruments import InstrumentCatalog  # noqa: E402
 from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
 from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
 from app.models.options import black_scholes_greeks  # noqa: E402
+from app.regime.config import DEFAULT_STRESS_POLICY
 from app.regime.state import TermInputs, regime_state  # noqa: E402
 from app.regime.store import UniverseStore  # noqa: E402
 from app.risk.ledger import build_ledger  # noqa: E402
@@ -528,12 +529,16 @@ def regime_state_route(
     f_near: float | None = Query(default=None, gt=0),
     f_next: float | None = Query(default=None, gt=0),
     days_between: float | None = Query(default=None, gt=0, le=400),
+    stress_policy: Literal["spec", "trim", "trend_gated"] | None = None,
 ) -> dict[str, object]:
-    """Read-only breadth / persistence / term-structure regime state from the stored EOD universe."""
+    """Read-only breadth / persistence / term-structure regime state from the stored EOD universe.
+
+    stress_policy overrides ENGINE_STRESS_POLICY for this call (default trend_gated).
+    """
     panel = UniverseStore(get_service().settings.db_path).load_panel()
     term = TermInputs(iv_near, iv_next, iv_month_after, dte_near, f_near, f_next, days_between)
     try:
-        return regime_state(panel, term)
+        return regime_state(panel, term, stress_policy or DEFAULT_STRESS_POLICY)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

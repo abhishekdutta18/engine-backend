@@ -8,14 +8,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.regime.config import DEFAULT_STRESS_POLICY, STRESS_POLICIES
 from app.regime.persistence import MEAN_REVERT, TREND
 
 CORRIDORS: dict[str, tuple[float, float]] = {
-    "breadth_collapse": (-0.30, 0.10),
     "broad_bull": (0.85, 1.15),
     "narrow_rally": (0.60, 0.85),
     "sideways_dispersion": (-0.10, 0.25),
     "undetermined": (0.40, 0.80),
+    "stress_warning": (0.40, 0.80),  # collapse signal while the index holds its trend: warn, don't de-risk
+}
+COLLAPSE_CORRIDORS: dict[str, tuple[float, float]] = {
+    "spec": (-0.30, 0.10),
+    "trim": (0.20, 0.60),
+    "trend_gated": (-0.30, 0.10),
 }
 STRESS_BREADTH = -0.4
 BULL_BREADTH = 0.3
@@ -34,6 +40,14 @@ def _call(name: str, *reasons: str) -> RegimeCall:
     return RegimeCall(name=name, corridor=CORRIDORS[name], reasons=reasons)
 
 
+def _stress_call(policy: str, index_trend_up: bool, reasons: tuple[str, ...]) -> RegimeCall:
+    """Apply the stress-policy gate to a confirmed breadth collapse."""
+    if policy == "trend_gated" and index_trend_up:
+        return _call("stress_warning", *reasons, "index above EMA50: warning only (trend_gated)")
+    return RegimeCall(name="breadth_collapse", corridor=COLLAPSE_CORRIDORS[policy],
+                      reasons=(*reasons, f"stress_policy={policy}"))
+
+
 def classify_regime(
     breadth: float,
     persistence: str,
@@ -42,16 +56,22 @@ def classify_regime(
     rho_low: bool,
     dispersion_high: bool,
     index_trend_up: bool,
+    stress_policy: str = DEFAULT_STRESS_POLICY,
 ) -> RegimeCall:
     """First matching rule wins, checked from most to least defensive.
 
     Correlation enters as flags relative to its own trailing distribution (rho_high / rho_low):
     the level of average pairwise correlation depends on universe size and composition, so an
     absolute threshold does not transfer between universes.
+
+    stress_policy picks the corridor for a breadth collapse: "spec" always de-risks, "trim"
+    de-risks mildly, "trend_gated" de-risks only when the index is also below its EMA50.
     """
+    if stress_policy not in STRESS_POLICIES:
+        raise ValueError(f"stress_policy must be one of {STRESS_POLICIES}, got {stress_policy!r}")
     if breadth < STRESS_BREADTH and vts is not None and vts < 0 and rho_high:
-        return _call("breadth_collapse", f"B={breadth:.2f}<{STRESS_BREADTH}", f"VTS={vts:.3f}<0",
-                     "correlation high vs trailing history")
+        reasons = (f"B={breadth:.2f}<{STRESS_BREADTH}", f"VTS={vts:.3f}<0", "correlation high vs trailing history")
+        return _stress_call(stress_policy, index_trend_up, reasons)
     if breadth > BULL_BREADTH and persistence == TREND and vts is not None and vts > 0:
         return _call("broad_bull", f"B={breadth:.2f}>{BULL_BREADTH}", "persistence=TREND", f"VTS={vts:.3f}>0")
     if breadth < NARROW_BREADTH and index_trend_up and rho_low:

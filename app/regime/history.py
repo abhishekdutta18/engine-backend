@@ -11,6 +11,7 @@ import pandas as pd
 
 from app.regime.breadth import breadth_frame
 from app.regime.config import (
+    DEFAULT_STRESS_POLICY,
     DISPERSION_SMOOTH,
     FLAG_MEDIAN_WINDOW,
     HYSTERESIS_K,
@@ -77,13 +78,15 @@ def flag_series(frame: pd.DataFrame, index_close: pd.Series) -> pd.DataFrame:
     })
 
 
-def classify_row(row: pd.Series, vts: float | None) -> tuple[str, tuple[float, float], tuple[str, ...]]:
+def classify_row(row: pd.Series, vts: float | None,
+                 stress_policy: str = DEFAULT_STRESS_POLICY) -> tuple[str, tuple[float, float], tuple[str, ...]]:
     call = classify_regime(float(row["breadth"]), row["state"], vts, bool(row["rho_high"]),
-                           bool(row["rho_low"]), bool(row["dispersion_high"]), bool(row["index_trend_up"]))
+                           bool(row["rho_low"]), bool(row["dispersion_high"]), bool(row["index_trend_up"]),
+                           stress_policy=stress_policy)
     return call.name, call.corridor, call.reasons
 
 
-def regime_history(panel: UniversePanel) -> pd.DataFrame:
+def regime_history(panel: UniversePanel, stress_policy: str = DEFAULT_STRESS_POLICY) -> pd.DataFrame:
     """Per-date breadth, persistence, VIX-based VTS, flags and regime; rows without breadth are dropped."""
     frame = breadth_frame(panel.closes, panel.volumes)
     index_close, _ = index_series(panel)
@@ -91,7 +94,8 @@ def regime_history(panel: UniversePanel) -> pd.DataFrame:
     hist["vts"] = vix_vts_series(panel.vix, hist.index)
     hist["index_close"] = index_close
     hist = hist[np.isfinite(hist["breadth"])].copy()
-    calls = [classify_row(row, None if pd.isna(row["vts"]) else float(row["vts"])) for _, row in hist.iterrows()]
+    calls = [classify_row(row, None if pd.isna(row["vts"]) else float(row["vts"]), stress_policy)
+             for _, row in hist.iterrows()]
     hist["regime"] = [c[0] for c in calls]
     hist["corridor_low"] = [c[1][0] for c in calls]
     hist["corridor_high"] = [c[1][1] for c in calls]
