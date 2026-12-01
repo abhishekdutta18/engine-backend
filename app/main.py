@@ -12,9 +12,11 @@ import asyncio  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
+from datetime import datetime  # noqa: E402
 from functools import lru_cache  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import AsyncIterator, Literal, Union  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
 
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
@@ -27,8 +29,9 @@ from app.data.instruments import InstrumentCatalog  # noqa: E402
 from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
 from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
 from app.models.options import black_scholes_greeks  # noqa: E402
-from app.regime.config import DEFAULT_STRESS_POLICY
+from app.optimizer.schemas import PlanRequest  # noqa: E402
 from app.regime.cache import REGIME_HISTORY_CACHE  # noqa: E402
+from app.regime.config import DEFAULT_STRESS_POLICY, MARKET_TIMEZONE  # noqa: E402
 from app.regime.state import TermInputs, state_from_snapshot  # noqa: E402
 from app.regime.store import UniverseStore  # noqa: E402
 from app.risk.ledger import build_ledger  # noqa: E402
@@ -43,8 +46,8 @@ from app.schemas import (  # noqa: E402
     ExecuteDecisionRequest,
     FeedBatchRequest,
     KillSwitchRequest,
-    LLMScoreRequest,
     LegacyPredictRequest,
+    LLMScoreRequest,
     OptimizeRequest,
     PaperTradeRequest,
     PredictResponse,
@@ -542,6 +545,35 @@ def regime_state_route(
     try:
         snapshot = REGIME_HISTORY_CACHE.get(store, policy)
         return state_from_snapshot(snapshot, term, policy)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _live_regime(policy: str) -> dict[str, object] | None:
+    """Latest regime state for the planner; None (logged) when the stored universe can't produce one."""
+    store = UniverseStore(get_service().settings.db_path)
+    try:
+        return state_from_snapshot(REGIME_HISTORY_CACHE.get(store, policy), TermInputs(), policy)
+    except ValueError:
+        logger.exception("portfolio plan: live regime state unavailable")
+        return None
+
+
+@app.post("/portfolio/plan", dependencies=PRIVATE_AUTH)
+def portfolio_plan(req: PlanRequest) -> dict[str, object]:
+    """Paper-mode plan (spec 5, 6, 9): continuous optimum, whole-lot targets under every hard limit,
+    exact FIFO tax and paper orders. RISK_BREACH puts the plan in protect mode. Never places orders."""
+    try:
+        from app.optimizer.paper import (
+            run_paper_plan,  # cvxpy loads on first use, not at boot
+        )
+    except ImportError as exc:
+        logger.exception("portfolio plan: optimizer dependencies missing")
+        raise HTTPException(status_code=503, detail="optimizer unavailable: solver not installed") from exc
+    needs_live = req.needs_regime or req.vts is None
+    live = _live_regime(req.stress_policy or DEFAULT_STRESS_POLICY) if needs_live else None
+    try:
+        return run_paper_plan(req, live, datetime.now(ZoneInfo(MARKET_TIMEZONE)).date())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
