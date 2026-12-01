@@ -31,6 +31,11 @@ INDEX_TREND_SPAN = 50
 MIN_SYMBOLS = 20
 MIN_DAYS = VR_WINDOW + HYSTERESIS_LOOKBACK
 
+# Freshness (API): the daily refresh runs after the close; beyond this many business days the
+# endpoint reports status "stale" (data still returned). Exchange holidays count as days.
+STALE_AFTER_BUSINESS_DAYS = 2
+MARKET_TIMEZONE = "Asia/Kolkata"
+
 # Stress policy (4): which corridor a breadth collapse maps to. 10y NIFTY 500 backtest
 # (Nov 2017 - Nov 2026): spec Sharpe 0.83 / max DD -13.3%, trim 0.73 / -20.5%,
 # trend_gated 0.84 / -12.6%; no de-risking at all 0.65 / -25.3%. One real crash (2020) decides it.

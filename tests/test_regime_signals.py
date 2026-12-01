@@ -224,7 +224,8 @@ def test_regime_state_endpoint_returns_full_state(tmp_path: Path) -> None:
                                                "f_near": 22000, "f_next": 22100, "days_between": 28})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["status"] == "ok"
+    assert body["status"] == "stale"  # synthetic history ends in 2025: still reported, but flagged
+    assert body["freshness"]["age_business_days"] > body["freshness"]["stale_after_business_days"]
     assert {"breadth", "persistence", "term_structure", "regime", "coverage"} <= body.keys()
     assert -1 <= body["breadth"]["breadth"] <= 1
     assert body["regime"]["corridor"][0] < body["regime"]["corridor"][1]
@@ -336,3 +337,66 @@ def test_regime_state_endpoint_validates_stress_policy(tmp_path: Path) -> None:
     client = _build_test_client(tmp_path)
     assert client.get("/regime/state", params={"stress_policy": "yolo"}).status_code == 422
     assert client.get("/regime/state", params={"stress_policy": "spec"}).status_code == 200
+
+
+
+# --- cache and freshness ------------------------------------------------------------------------
+
+def _seeded_store(tmp_path: Path) -> UniverseStore:
+    store = UniverseStore(tmp_path / "u.db")
+    closes, volumes = _panel(n_symbols=30, n_days=400)
+    _seed_store(store, closes, volumes)
+    return store
+
+
+def test_data_version_moves_only_when_rows_are_written(tmp_path: Path) -> None:
+    store = UniverseStore(tmp_path / "u.db")
+    v0 = store.data_version()
+    assert store.data_version() == v0
+    store.upsert_eod(pd.DataFrame({"ts": ["2024-01-01"], "symbol": ["X"], "close": [1.0], "volume": [1.0]}))
+    assert store.data_version() > v0
+
+
+def test_history_cache_reloads_only_after_new_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.regime.cache import RegimeHistoryCache
+
+    store = _seeded_store(tmp_path)
+    loads = []
+    original = UniverseStore.load_panel
+    monkeypatch.setattr(UniverseStore, "load_panel", lambda self, *a, **k: loads.append(1) or original(self, *a, **k))
+    cache = RegimeHistoryCache()
+    first = cache.get(store, "trend_gated")
+    assert cache.get(store, "trend_gated") is first
+    assert len(loads) == 1
+    store.upsert_eod(pd.DataFrame({"ts": ["2030-01-01"], "symbol": ["S0"], "close": [100.0], "volume": [1.0]}))
+    assert cache.get(store, "trend_gated") is not first
+    assert len(loads) == 2
+
+
+def test_history_cache_computes_once_under_concurrent_cold_requests(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.regime.cache import RegimeHistoryCache
+
+    store = _seeded_store(tmp_path)
+    loads = []
+    original = UniverseStore.load_panel
+    monkeypatch.setattr(UniverseStore, "load_panel", lambda self, *a, **k: loads.append(1) or original(self, *a, **k))
+    cache = RegimeHistoryCache()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: cache.get(store, "spec"), range(8)))
+    assert len(loads) == 1
+    assert all(r is results[0] for r in results)
+
+
+def test_regime_state_flags_stale_history() -> None:
+    from app.regime.state import regime_state
+
+    panel = _history_panel()
+    as_of = panel.closes.index[-1].date()
+    fresh = regime_state(panel, today=as_of)
+    stale = regime_state(panel, today=(pd.Timestamp(as_of) + pd.offsets.BDay(5)).date())
+    assert fresh["status"] == "ok" and fresh["freshness"]["age_business_days"] == 0
+    assert stale["status"] == "stale" and stale["freshness"]["age_business_days"] == 5
+    assert stale["regime"] == fresh["regime"]  # stale data is still reported, only flagged
