@@ -193,7 +193,7 @@ def home() -> dict[str, str]:
     return {"message": "working"}
 
 
-@app.get("/ui", response_class=HTMLResponse)
+@app.api_route("/ui", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def ui() -> HTMLResponse:
     """Serve the interactive quantitative analysis web UI."""
     html_path = Path(__file__).resolve().parent / "static" / "index.html"

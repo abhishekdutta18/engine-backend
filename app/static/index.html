@@ -543,7 +543,7 @@
               <h3>95% Time-Band Forecast Cone</h3>
               <span class="chart-meta" id="predChartMeta"></span>
             </div>
-            <svg id="predChart" class="chart-svg" viewBox="0 0 720 230" preserveAspectRatio="none"></svg>
+            <svg id="predChart" class="chart-svg" viewBox="0 0 720 230"></svg>
           </div>
         </div>
         <div class="section-head">
@@ -634,7 +634,7 @@
             <h3>Walk-Forward Equity Curve (Net of Fees)</h3>
             <span class="chart-meta" id="btChartMeta"></span>
           </div>
-          <svg id="btChart" class="chart-svg" viewBox="0 0 720 230" preserveAspectRatio="none"></svg>
+          <svg id="btChart" class="chart-svg" viewBox="0 0 720 230"></svg>
         </div>
       </div>
     </section>
@@ -867,11 +867,13 @@
     try {
       const mod = await import(`${BASE}/static/chart-engine/index.js`);
       bpRenderChart = mod.renderChart;
-      if (mod.chartCss) {
-        const st = document.createElement("style");
-        st.textContent = mod.chartCss;
-        document.head.appendChild(st);
-      }
+      // chartCss is a function: it returns the container-query CSS that swaps in the narrow
+      // layout when a chart column is under ~520px. enhanceCharts adds tap tooltips + crosshair.
+      const st = document.createElement("style");
+      st.setAttribute("data-bp-chart-css", "");
+      st.textContent = mod.chartCss();
+      document.head.appendChild(st);
+      mod.enhanceCharts(document);
     } catch (e) {
       console.warn("BlogsPro chart-engine fallback active:", e);
     }
@@ -1049,9 +1051,22 @@
     });
 
     // Inline SVG Chart Renderer (Forecast Cone & Equity Curve)
+    // The viewBox tracks the SVG's rendered size so text and markers draw at 1:1 instead of being
+    // stretched to the box; a ResizeObserver redraws when the column width changes.
+    const LINE_CHART_DEFAULT = { w: 720, h: 230 };
+    const lineChartObserver = new ResizeObserver((entries) => {
+      entries.forEach(({ target }) => {
+        if (target._lineChartArgs) renderLineChart(target, ...target._lineChartArgs);
+      });
+    });
     function renderLineChart(svgEl, points, options = {}) {
+      if (!svgEl._lineChartArgs) lineChartObserver.observe(svgEl);
+      svgEl._lineChartArgs = [points, options];
       if (!points || points.length < 2) { svgEl.innerHTML = ""; return; }
-      const W = 720, H = 230, padL = 58, padR = 18, padT = 16, padB = 28;
+      const W = Math.round(svgEl.clientWidth) || LINE_CHART_DEFAULT.w;
+      const H = Math.round(svgEl.clientHeight) || LINE_CHART_DEFAULT.h;
+      if (svgEl.getAttribute("viewBox") !== `0 0 ${W} ${H}`) svgEl.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      const padL = 58, padR = 18, padT = 16, padB = 28;
       const vals = points.map((p) => p.y);
       const path = options.path || [];
       path.forEach((pt) => vals.push(pt.upper_95, pt.lower_95, pt.mean));
