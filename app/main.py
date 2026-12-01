@@ -27,6 +27,8 @@ from app.data.instruments import InstrumentCatalog  # noqa: E402
 from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
 from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
 from app.models.options import black_scholes_greeks  # noqa: E402
+from app.risk.ledger import build_ledger  # noqa: E402
+from app.risk.schemas import RiskLedgerRequest  # noqa: E402
 from app.schemas import (  # noqa: E402
     AlgoOrderRequest,
     AutopilotPortfolioRequest,
@@ -504,6 +506,15 @@ def _order_http_error(exc: Exception) -> HTTPException:
 def algo_account() -> dict[str, object]:
     """Return Upstox funds/margin, positions, holdings, order book, and kill-switch state."""
     return get_service().get_algo_account()
+
+
+@app.post("/risk/ledger", dependencies=PRIVATE_AUTH)
+def risk_ledger(req: RiskLedgerRequest) -> dict[str, object]:
+    """Read-only unified risk report: exposure, margin, stress grid and active sleeves. Never trades."""
+    try:
+        return build_ledger(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/algo/kill-switch", dependencies=PRIVATE_AUTH)
