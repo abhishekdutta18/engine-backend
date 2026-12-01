@@ -18,7 +18,7 @@ from typing import AsyncIterator, Union  # noqa: E402
 
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
-from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
+from fastapi import Depends, FastAPI, HTTPException, Query, Request  # noqa: E402
 from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
@@ -27,6 +27,8 @@ from app.data.instruments import InstrumentCatalog  # noqa: E402
 from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
 from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
 from app.models.options import black_scholes_greeks  # noqa: E402
+from app.regime.state import TermInputs, regime_state  # noqa: E402
+from app.regime.store import UniverseStore  # noqa: E402
 from app.risk.ledger import build_ledger  # noqa: E402
 from app.risk.schemas import RiskLedgerRequest  # noqa: E402
 from app.schemas import (  # noqa: E402
@@ -513,6 +515,25 @@ def risk_ledger(req: RiskLedgerRequest) -> dict[str, object]:
     """Read-only unified risk report: exposure, margin, stress grid and active sleeves. Never trades."""
     try:
         return build_ledger(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/regime/state", dependencies=AUTH)
+def regime_state_route(
+    iv_near: float | None = Query(default=None, gt=0, le=5),
+    iv_next: float | None = Query(default=None, gt=0, le=5),
+    iv_month_after: float | None = Query(default=None, gt=0, le=5),
+    dte_near: float | None = Query(default=None, ge=0, le=120),
+    f_near: float | None = Query(default=None, gt=0),
+    f_next: float | None = Query(default=None, gt=0),
+    days_between: float | None = Query(default=None, gt=0, le=400),
+) -> dict[str, object]:
+    """Read-only breadth / persistence / term-structure regime state from the stored EOD universe."""
+    panel = UniverseStore(get_service().settings.db_path).load_panel()
+    term = TermInputs(iv_near, iv_next, iv_month_after, dte_near, f_near, f_next, days_between)
+    try:
+        return regime_state(panel, term)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
