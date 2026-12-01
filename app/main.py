@@ -28,7 +28,8 @@ from app.data.upstox_feed import parse_upstox_tick_payload  # noqa: E402
 from app.errors import DuplicateOrderError, TradingHaltedError  # noqa: E402
 from app.models.options import black_scholes_greeks  # noqa: E402
 from app.regime.config import DEFAULT_STRESS_POLICY
-from app.regime.state import TermInputs, regime_state  # noqa: E402
+from app.regime.cache import REGIME_HISTORY_CACHE  # noqa: E402
+from app.regime.state import TermInputs, state_from_snapshot  # noqa: E402
 from app.regime.store import UniverseStore  # noqa: E402
 from app.risk.ledger import build_ledger  # noqa: E402
 from app.risk.schemas import RiskLedgerRequest  # noqa: E402
@@ -535,10 +536,12 @@ def regime_state_route(
 
     stress_policy overrides ENGINE_STRESS_POLICY for this call (default trend_gated).
     """
-    panel = UniverseStore(get_service().settings.db_path).load_panel()
+    store = UniverseStore(get_service().settings.db_path)
     term = TermInputs(iv_near, iv_next, iv_month_after, dte_near, f_near, f_next, days_between)
+    policy = stress_policy or DEFAULT_STRESS_POLICY
     try:
-        return regime_state(panel, term, stress_policy or DEFAULT_STRESS_POLICY)
+        snapshot = REGIME_HISTORY_CACHE.get(store, policy)
+        return state_from_snapshot(snapshot, term, policy)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS universe_eod (
     PRIMARY KEY (symbol, ts)
 )
 """
+META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS universe_meta (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+)
+"""
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,13 @@ class UniverseStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute(SCHEMA)
+            conn.execute(META_SCHEMA)
+
+    def data_version(self) -> int:
+        """Counter bumped in the same transaction as every write: an O(1) "has the data changed?" check."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM universe_meta WHERE key = 'data_version'").fetchone()
+        return int(row[0]) if row else 0
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -72,6 +85,10 @@ class UniverseStore:
             conn.executemany(
                 "INSERT OR REPLACE INTO universe_eod(symbol, ts, close, volume) VALUES (?, ?, ?, ?)",
                 df[["symbol", "ts", "close", "volume"]].itertuples(index=False, name=None),
+            )
+            conn.execute(
+                "INSERT INTO universe_meta(key, value) VALUES ('data_version', 1) "
+                "ON CONFLICT(key) DO UPDATE SET value = value + 1"
             )
         return len(df)
 

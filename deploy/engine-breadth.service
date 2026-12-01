@@ -1,0 +1,14 @@
+[Unit]
+Description=BlogsPro Quant Engine NIFTY 500 breadth history refresh (regime signals)
+After=network-online.target engine-backend.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/blogspro/engine-backend
+EnvironmentFile=-/opt/blogspro/engine-backend/.env
+TimeoutStartSec=900
+# Full re-download each run: adjusted history changes on every split/dividend (see script docstring).
+ExecStart=/opt/blogspro/engine-backend/.venv/bin/python /opt/blogspro/engine-backend/scripts/fetch_breadth_history.py --period 10y --constituents-cache /opt/blogspro/engine-backend/data/nifty500_constituents.csv
+# Warm the API cache so the first caller after the refresh does not pay the multi-second rebuild.
+ExecStartPost=-/usr/bin/curl -s -o /dev/null --max-time 120 http://127.0.0.1:8000/regime/state
